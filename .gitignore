@@ -1,0 +1,12 @@
+# 构建产物
+dist/
+
+# 编辑器 / 系统
+.vs/
+*.user
+*.suo
+Thumbs.db
+desktop.ini
+
+# 临时
+*.log
