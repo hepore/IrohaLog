@@ -40,7 +40,17 @@ $cscArgs = @(
     "/out:$exe",
     "/win32manifest:$(Join-Path $proto 'app.manifest')",
     "/resource:$(Join-Path $root 'assets\concept\iroha-tea-v1.png'),iroha-tea-v1.png"
-) + $refArgs + $sources
+)
+
+# Optional second pose: drop iroha-book-v1.png into assets/concept and it gets embedded.
+$book = Join-Path $root 'assets\concept\iroha-book-v1.png'
+if (Test-Path $book) {
+    $cscArgs += "/resource:$book,iroha-book-v1.png"
+    Write-Host 'embedding companion pose: iroha-book-v1.png'
+}
+
+$cscArgs += $refArgs
+$cscArgs += $sources
 
 & $csc @cscArgs
 if ($LASTEXITCODE -ne 0) { throw "compile failed (exit $LASTEXITCODE)" }

@@ -85,6 +85,7 @@ namespace IrohaLog
         private DispatcherTimer beat;
         private DispatcherTimer bubbleTimer;
         private System.Windows.Forms.NotifyIcon tray;
+        private List<System.Windows.Forms.ToolStripMenuItem> sizeItems;
 
         private Phase phase = Phase.Idle;
         private DateTime nextAmbient = DateTime.MaxValue;
@@ -122,12 +123,10 @@ namespace IrohaLog
 
         public void Start()
         {
-            pet = new PetWindow();
+            pet = new PetWindow(Settings.Scale());
             pet.Clicked += OnPetClick;
 
-            Rect wa = SystemParameters.WorkArea;
-            pet.Left = wa.Right - pet.Width - 28;
-            pet.Top = wa.Bottom - pet.Height - 8;
+            AnchorPet();
             pet.Show();
 
             beat = new DispatcherTimer();
@@ -197,6 +196,7 @@ namespace IrohaLog
 
         private void OnPetClick(object sender, EventArgs e)
         {
+            Program.Log("pet click, phase=" + phase + " card=" + (card != null) + " bubble=" + (bubble != null));
             if (phase == Phase.Posture)
             {
                 CloseBubble();
@@ -288,6 +288,7 @@ namespace IrohaLog
 
             CloseCard();
             pet.SetStatus(projectName + " · 00:00");
+            pet.SetRunning(true);
             Say("行，那你去吧。我在这儿。", 5);
 
             // 时光内不播报，结束后重新起算，避免一结束就立刻弹提醒
@@ -355,6 +356,7 @@ namespace IrohaLog
             phase = Phase.Idle;
             CloseCard();
             pet.SetStatus("");
+            pet.SetRunning(false);
             ShowNoteCard(secs);
 
             ScheduleAmbient();
@@ -521,11 +523,54 @@ namespace IrohaLog
             };
             menu.Items.Add(fastItem);
 
+            System.Windows.Forms.ToolStripMenuItem sizeMenu =
+                new System.Windows.Forms.ToolStripMenuItem("大小");
+            sizeItems = new List<System.Windows.Forms.ToolStripMenuItem>();
+            double[] opts = { 0.5, 0.75, 1.0, 1.25, 1.5 };
+            for (int i = 0; i < opts.Length; i++)
+            {
+                double v = opts[i];
+                System.Windows.Forms.ToolStripMenuItem it =
+                    new System.Windows.Forms.ToolStripMenuItem(((int)(v * 100)) + "%");
+                it.Tag = v;
+                it.Click += delegate { ApplyScale(v); };
+                sizeItems.Add(it);
+                sizeMenu.DropDownItems.Add(it);
+            }
+            menu.Items.Add(sizeMenu);
+
             menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
             menu.Items.Add("退出", null, delegate { app.Shutdown(); });
 
             tray.ContextMenuStrip = menu;
             tray.DoubleClick += delegate { OpenLedger(); };
+
+            RefreshSizeChecks();
+        }
+
+        private void AnchorPet()
+        {
+            Rect wa = SystemParameters.WorkArea;
+            pet.Left = wa.Right - pet.Width - 28;
+            pet.Top = wa.Bottom - pet.Height - 8;
+        }
+
+        private void ApplyScale(double s)
+        {
+            Settings.Set("scale", s.ToString("0.00"));
+            pet.ApplyScale(s);
+            AnchorPet();
+            RefreshSizeChecks();
+        }
+
+        private void RefreshSizeChecks()
+        {
+            if (sizeItems == null || pet == null) { return; }
+            for (int i = 0; i < sizeItems.Count; i++)
+            {
+                object tag = sizeItems[i].Tag;
+                sizeItems[i].Checked = tag != null && Math.Abs((double)tag - pet.ScaleValue) < 0.001;
+            }
         }
 
         private static System.Drawing.Icon MakeIcon()
