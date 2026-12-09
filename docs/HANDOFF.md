@@ -76,3 +76,35 @@
 ## 7. 一句话记住这个产品
 
 > 她不会催你，她只是记得你说过想做什么。
+
+---
+
+## 8. 开发环境（2026-12-09 配置完成）
+
+| 组件 | 版本 | 说明 |
+|---|---|---|
+| Rust | 1.100.1 `stable-x86_64-pc-windows-msvc` | 装在 `%USERPROFILE%\.rustup`，`cargo` 在 `%USERPROFILE%\.cargo\bin` |
+| MSVC | 14.52.37025（Visual Studio 18 Build Tools） | 只装了「使用 C++ 的桌面开发」 |
+| Windows SDK | 10.0.26100 | winget 安装；**缺了它 `kernel32.lib` 找不到，链接必失败** |
+| Node | 已装 | `npm` 可用；`pnpm` 未装 |
+| WebView2 | 158.0.4370.61 | Tauri 运行时依赖，已就绪 |
+
+两个国内网络相关的坑，已经处理：
+
+1. **rustup 走官方源会卡死**（45 秒零增长）。用镜像装：
+   ```powershell
+   $env:RUSTUP_DIST_SERVER='https://rsproxy.cn'
+   $env:RUSTUP_UPDATE_ROOT='https://rsproxy.cn/rustup'
+   .\assets\rustup-init.exe -y --default-host x86_64-pc-windows-msvc --default-toolchain stable
+   ```
+2. **crates.io 直连慢**。`%USERPROFILE%\.cargo\config.toml` 已指向 rsproxy 的 sparse 索引，`git-fetch-with-cli = true`。
+
+验证命令（应当无输出错误）：
+
+```powershell
+rustc -V; cargo -V
+# 在任意空目录
+cargo new t --bin; cd t; cargo build
+```
+
+注意：`rustup-init.exe` 留在 `assets/` 里，12 MB，可以删掉。

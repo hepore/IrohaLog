@@ -10,3 +10,6 @@ desktop.ini
 
 # 涓存椂
 *.log
+
+# 本地安装包（不进仓库）
+assets/rustup-init.exe
