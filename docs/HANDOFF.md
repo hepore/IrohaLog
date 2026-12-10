@@ -17,6 +17,7 @@
 | 这个软件是什么、规则怎么定 | [DESIGN.md](DESIGN.md) |
 | 怎么实现（窗口 / 点击 / 提醒 / 数据库） | [SPEC.md](SPEC.md) |
 | 该画成什么样、交什么素材 | [ART_DIRECTION.md](ART_DIRECTION.md) |
+| 动画素材还缺哪些、按什么顺序画 | [ANIMATION_ASSETS.md](ANIMATION_ASSETS.md) |
 | 一个晚上实际长什么样、台词怎么写 | [EXPERIENCE.md](EXPERIENCE.md) |
 | 每个决定为什么这么定 | [DECISIONS.md](DECISIONS.md) |
 | 概念图哪张是基准 | [../assets/concept/README.md](../assets/concept/README.md) |
@@ -145,3 +146,19 @@ npm run tauri build -- --no-bundle                     # 产物 src-tauri/target
 
 点击她 → 便笺从左侧展开（窗口变宽变高，底边保持不动）→「就这么办」→ 她放大 4% 并交叉淡入到"记账中"，呼吸加快，脚下出现计时牌 → 再点她 → 结束 / 暂停 → 结束可留一句话，存 localStorage（`irohalog.records.v1`）。
 拖拽在移动超过 4px 时调用系统级 `startDragging()`，小于 4px 视为点击。
+
+### 补全后的功能（2026-12-10）
+
+- **SQLite**：`%APPDATA%\com.irohalog.app\irohalog.db`，表 `segment` / `app_state`
+- **派工 → 计时 → 结束 → 一句话 → 落库**：全链路打通
+- **账本**：右键点她打开（`GEOM.ledger` 470×560），按天分组、显示累计
+- **久坐提醒**：默认 40 分钟，点击确认后重新起算，提醒期间不自动消失
+- **环境播报**：按亲近度分档随机（12–20 / 20–30 / 30–45 / 45–90 分钟），8 秒自动收起
+- **亲近度**：0–100，交互 +2/+4/+5，跨天衰减（冷淡 4 / 正常 10 / 粘人 21 天归零），落 `app_state`
+- **休眠**：亲近度归零后停播报，久坐继续
+- **可调参数**：`app_state` 里写 `posture_seconds` / `ambient_seconds` 可直接覆盖默认间隔（调试用）
+
+### 又踩了两个坑
+
+4. **`sql:default` 不含 execute**。它只给 `allow-close / allow-load / allow-select`，建表和写库全部被拒——表现是数据库文件建出来了但一张表都没有。必须在 capabilities 里显式加 `"sql:allow-execute"`。
+5. **代理关掉之后 cargo 会连不上**。系统代理（`127.0.0.1:7897`）在注册表里留着，Clash 一关，`cargo` 拉包就报 `over proxy 127.0.0.1`。临时解法是跑构建前设 `$env:NO_PROXY='*'`；长期要么开着代理，要么清掉 git/系统的代理配置。
