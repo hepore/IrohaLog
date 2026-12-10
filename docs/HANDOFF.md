@@ -32,7 +32,8 @@
 - ✅ 角色造型基准选定（`assets/concept/iroha-tea-v1.png`，透明底）
 - ✅ 概念稿目录说明（哪张是基准、哪张淘汰）
 - ✅ **最小可运行原型**（`prototype/` + `dist/IrohaLog.exe`）：WPF 单文件 exe，派工→计时→结束→笔记→账本闭环可点完
-- ⬜ Tauri 脚手架还没建（原型是为了先验证手感，不是最终代码）
+- ✅ **Tauri 版最小原型**（`app/`）：透明置顶窗、50% 缩放、程序化动效（呼吸/微摆/点击回弹）、状态交叉淡入、派工→计时→笔记闭环
+- ⬜ Tauri 版还没接：久坐、环境播报、账本窗口、SQLite（目前 localStorage）、粘人度/亲近度
 - ⬜ 还缺两张姿势：摊书（陪伴）、夹页（停表）
 - ⬜ 4 项待确认见 [DECISIONS.md](DECISIONS.md) 第十节
 
@@ -108,3 +109,39 @@ cargo new t --bin; cd t; cargo build
 ```
 
 注意：`rustup-init.exe` 留在 `assets/` 里，12 MB，可以删掉。
+
+---
+
+## 9. Tauri 版（`app/`）
+
+```
+app/
+├── src/App.vue            全部交互与动效（单文件，约 500 行）
+├── src-tauri/             窗口配置、托盘、权限
+│   ├── tauri.conf.json    128×156、透明、无边框、置顶、不进任务栏
+│   └── src/lib.rs         托盘菜单（显示/隐藏、退出）
+├── public/                构建时从 ../assets/concept 拷贝，不入库
+└── scripts/copy-asset.mjs prebuild 钩子
+```
+
+### 构建
+
+```powershell
+$env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"   # rustup 装的 PATH 新进程才生效
+cd app
+npm run tauri build -- --no-bundle                     # 产物 src-tauri/target/release/app.exe
+```
+
+### 三个坑（都踩过）
+
+1. **必须用 `npm run tauri build`，不能直接 `cargo build --release`。**
+   直接跑 cargo 不会设置 `TAURI_ENV_*`，打出来的二进制会去连 `devUrl`（localhost:1420），窗口里就是一张白底错误页。用 CLI 构建后 exe 从 4.5 MB 变成 6.7 MB，`frontendDist` 才真正嵌进去。
+2. **改了前端不一定会触发重新编译。**
+   `tauri-build` 不会因为 `dist/` 内容变化就重跑构建脚本。遇到"改了没生效"，把 `src-tauri/build.rs` 和 `src-tauri/src/lib.rs` 的修改时间刷一下再编。
+3. **窗口尺寸/位置操作必须串行。**
+   收起（setSize+setPosition）和展开若并发执行，会读到中间态坐标，窗口每次开合往右下漂移，几次就飘出屏幕。`App.vue` 里用 `winQueue` 串行化了。
+
+### 现在的行为
+
+点击她 → 便笺从左侧展开（窗口变宽变高，底边保持不动）→「就这么办」→ 她放大 4% 并交叉淡入到"记账中"，呼吸加快，脚下出现计时牌 → 再点她 → 结束 / 暂停 → 结束可留一句话，存 localStorage（`irohalog.records.v1`）。
+拖拽在移动超过 4px 时调用系统级 `startDragging()`，小于 4px 视为点击。
