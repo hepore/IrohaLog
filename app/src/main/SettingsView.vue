@@ -5,6 +5,9 @@ import { getState, setState } from "../shared/db";
 const rhythm = ref(40);
 const clinginess = ref("normal");
 const dayEnd = ref("23:30");
+const postureOn = ref(true);
+const waterOn = ref(true);
+const waterMin = ref(90);
 const saved = ref(false);
 const dbPath = "%APPDATA%\\com.irohalog.app\\irohalog.db";
 
@@ -12,12 +15,18 @@ onMounted(async () => {
   rhythm.value = Number((await getState("rhythm_seconds")) ?? "2400") / 60;
   clinginess.value = (await getState("clinginess")) ?? "normal";
   dayEnd.value = (await getState("day_end_time")) ?? "23:30";
+  postureOn.value = ((await getState("posture_enabled")) ?? "1") === "1";
+  waterOn.value = ((await getState("water_enabled")) ?? "1") === "1";
+  waterMin.value = Number((await getState("water_seconds")) ?? "5400") / 60;
 });
 
 async function save() {
   await setState("rhythm_seconds", String(Math.round(rhythm.value * 60)));
   await setState("clinginess", clinginess.value);
   await setState("day_end_time", dayEnd.value);
+  await setState("posture_enabled", postureOn.value ? "1" : "0");
+  await setState("water_enabled", waterOn.value ? "1" : "0");
+  await setState("water_seconds", String(Math.round(waterMin.value * 60)));
   saved.value = true;
   setTimeout(() => (saved.value = false), 1600);
 }
@@ -27,7 +36,9 @@ async function save() {
   <div class="wrap">
     <section class="card">
       <h3>节奏间隔</h3>
-      <p class="hint">久坐提醒与主线停表共用的节拍。它服务于身体，不是工作冲刺。</p>
+      <p class="hint">
+        久坐提醒与主线停表共用的节拍。它服务于身体，不是工作冲刺——所以到点说的是"起来走两步"，不是"休息五分钟"。
+      </p>
       <div class="seg">
         <button v-for="v in [30, 40, 50, 60]" :key="v" :class="{ on: rhythm === v }" @click="rhythm = v">
           {{ v }} 分钟
@@ -36,8 +47,37 @@ async function save() {
     </section>
 
     <section class="card">
+      <h3>提醒</h3>
+      <p class="hint">
+        这两条是她"在场"的最低承诺：不管你多久没理她，这两个都会继续。全屏或游戏时暂未做成系统通知。
+      </p>
+
+      <div class="line">
+        <span class="label">久坐提醒</span>
+        <div class="seg small">
+          <button :class="{ on: postureOn }" @click="postureOn = true">开</button>
+          <button :class="{ on: !postureOn }" @click="postureOn = false">关</button>
+        </div>
+        <span class="note">每 {{ rhythm }} 分钟，按住姿势直到你点她</span>
+      </div>
+
+      <div class="line">
+        <span class="label">喝水提醒</span>
+        <div class="seg small">
+          <button :class="{ on: waterOn }" @click="waterOn = true">开</button>
+          <button :class="{ on: !waterOn }" @click="waterOn = false">关</button>
+        </div>
+        <div class="seg small">
+          <button v-for="v in [60, 90, 120]" :key="v" :class="{ on: waterMin === v }" @click="waterMin = v">
+            {{ v }} 分钟
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
       <h3>粘人度</h3>
-      <p class="hint">她有多想跟你说话，以及多久不理她就会睡过去。久坐和派工不受影响。</p>
+      <p class="hint">她有多想跟你说话，以及多久不理她就会睡过去。久坐和喝水不受影响。</p>
       <div class="seg">
         <button :class="{ on: clinginess === 'cold' }" @click="clinginess = 'cold'">冷淡 · 4 天</button>
         <button :class="{ on: clinginess === 'normal' }" @click="clinginess = 'normal'">正常 · 10 天</button>
@@ -59,14 +99,14 @@ async function save() {
 
     <div class="footer">
       <button class="primary" @click="save">保存设置</button>
-      <span v-if="saved" class="ok">已保存</span>
+      <span v-if="saved" class="ok">已保存 · 点她一下即生效</span>
     </div>
   </div>
 </template>
 
 <style scoped>
 .wrap {
-  max-width: 620px;
+  max-width: 640px;
 }
 
 .card {
@@ -97,6 +137,11 @@ h3 {
   overflow: hidden;
 }
 
+.seg.small button {
+  padding: 5px 11px;
+  font-size: 11.5px;
+}
+
 .seg button {
   font-family: inherit;
   font-size: 12px;
@@ -115,6 +160,28 @@ h3 {
 .seg button.on {
   background: #202a35;
   color: #fbf7ef;
+}
+
+.line {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 0;
+  border-top: 1px dashed #f0e9dc;
+}
+
+.line:first-of-type {
+  border-top: none;
+}
+
+.label {
+  font-size: 12.5px;
+  min-width: 72px;
+}
+
+.note {
+  font-size: 11.5px;
+  color: #a09a8e;
 }
 
 .time {

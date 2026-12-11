@@ -41,6 +41,11 @@ const ambientLines = [
 ];
 
 const postureLine = "47 分钟了。起来走两步吧，我懒得说你第二次。";
+const waterLines = [
+  "喝点水吧。杯子空了吧？",
+  "该补水了。我盯着呢。",
+  "嘴唇都干了，去接一杯。",
+];
 
 /* ---------- 状态 ---------- */
 
@@ -52,7 +57,8 @@ const swapUsed = ref(false);
 const elapsedSec = ref(0);
 const noteText = ref("");
 const bouncing = ref(false);
-const posture = ref(false);
+const alert = ref<"posture" | "water" | null>(null);
+const shaking = ref(false);
 const warmth = ref(100);
 const fast = ref(false);
 const dormant = ref(false);
@@ -69,6 +75,7 @@ let heartbeat: number | undefined;
 let bubbleTimer: number | undefined;
 let nextAmbientAt = 0;
 let nextPostureAt = 0;
+let nextWaterAt = 0;
 
 let savedPos = { x: 0, y: 0 };
 let scale = 1;
@@ -273,10 +280,12 @@ function handleClick() {
   void refreshState();
   bounce();
 
-  if (posture.value) {
-    posture.value = false;
+  if (alert.value) {
+    const kind = alert.value;
+    alert.value = null;
     closeCard();
-    schedulePosture();
+    if (kind === "posture") schedulePosture();
+    else scheduleWater();
     return;
   }
   if (card.value) {
@@ -312,6 +321,7 @@ async function acceptOffer() {
   say("行，那你去吧。我在这儿。", 5);
   scheduleAmbient();
   schedulePosture();
+  scheduleWater();
 }
 
 function togglePause() {
@@ -330,6 +340,7 @@ function endSession() {
   openCard("note");
   scheduleAmbient();
   schedulePosture();
+  scheduleWater();
 }
 
 async function saveNote(withNote: boolean) {
@@ -345,7 +356,7 @@ async function saveNote(withNote: boolean) {
 /* ---------- 提醒 ---------- */
 
 function canSpeak(): boolean {
-  return phase.value === "idle" && card.value === null && !posture.value && !dormant.value;
+  return phase.value === "idle" && card.value === null && alert.value === null && !dormant.value;
 }
 
 function rhythmSeconds(): number {
@@ -373,10 +384,22 @@ function ambientDelayMs(): number {
   return (lo + Math.random() * (hi - lo)) * 1000;
 }
 
+function stateOn(key: string, dflt: boolean): boolean {
+  const v = state[key];
+  if (v === undefined) return dflt;
+  return v === "1";
+}
+
 function postureDelayMs(): number {
   if (fast.value) return (60 + Math.random() * 30) * 1000;
   const forced = Number(state["posture_seconds"] ?? "0");
   return (forced > 0 ? forced : rhythmSeconds()) * 1000;
+}
+
+function waterDelayMs(): number {
+  if (fast.value) return (90 + Math.random() * 40) * 1000;
+  const forced = Number(state["water_seconds"] ?? "0");
+  return (forced > 0 ? forced : 90 * 60) * 1000;
 }
 
 function scheduleAmbient() {
@@ -385,6 +408,10 @@ function scheduleAmbient() {
 
 function schedulePosture() {
   nextPostureAt = Date.now() + postureDelayMs();
+}
+
+function scheduleWater() {
+  nextWaterAt = Date.now() + waterDelayMs();
 }
 
 function fireAmbient() {
@@ -396,10 +423,16 @@ function fireAmbient() {
   scheduleAmbient();
 }
 
-function firePosture() {
-  posture.value = true;
-  nextPostureAt = Number.MAX_SAFE_INTEGER;
-  say(postureLine, 0);
+function fireAlert(kind: "posture" | "water") {
+  alert.value = kind;
+  if (kind === "posture") nextPostureAt = Number.MAX_SAFE_INTEGER;
+  else nextWaterAt = Number.MAX_SAFE_INTEGER;
+  shaking.value = true;
+  window.setTimeout(() => (shaking.value = false), 700);
+  say(
+    kind === "posture" ? postureLine : waterLines[Math.floor(Math.random() * waterLines.length)],
+    0
+  );
 }
 
 function tick() {
@@ -407,13 +440,35 @@ function tick() {
     elapsedSec.value = Math.floor((Date.now() - sessionStart - pausedTotal) / 1000);
   }
   const now = Date.now();
-  if (!posture.value && now >= nextPostureAt) {
-    if (card.value === null && phase.value === "idle") {
-      firePosture();
-    } else {
-      nextPostureAt = now + 15000;
+  const busy = card.value !== null || phase.value !== "idle";
+
+  if (alert.value === null) {
+    if (stateOn("posture_enabled", true)) {
+      if (now >= nextPostureAt) {
+        if (!busy) {
+          fireAlert("posture");
+          return;
+        }
+        nextPostureAt = now + 15000;
+      }
+    } else if (now >= nextPostureAt) {
+      nextPostureAt = now + postureDelayMs();
     }
-  } else if (now >= nextAmbientAt) {
+
+    if (stateOn("water_enabled", true)) {
+      if (now >= nextWaterAt) {
+        if (!busy) {
+          fireAlert("water");
+          return;
+        }
+        nextWaterAt = now + 15000;
+      }
+    } else if (now >= nextWaterAt) {
+      nextWaterAt = now + waterDelayMs();
+    }
+  }
+
+  if (now >= nextAmbientAt) {
     fireAmbient();
   }
 }
@@ -468,6 +523,7 @@ onMounted(async () => {
       fast.value = !fast.value;
       scheduleAmbient();
       schedulePosture();
+      scheduleWater();
     }
   });
 
@@ -476,6 +532,7 @@ onMounted(async () => {
 
   scheduleAmbient();
   schedulePosture();
+  scheduleWater();
   heartbeat = window.setInterval(tick, 1000);
 });
 
@@ -543,7 +600,7 @@ onBeforeUnmount(() => {
     <div class="pet-slot" @mousedown="onDown" @contextmenu.prevent="onRightClick">
       <div class="breath" :class="{ active: phase !== 'idle' }">
         <div class="sway">
-          <div class="bounce" :class="{ hit: bouncing }">
+          <div class="bounce" :class="{ hit: bouncing, shake: shaking }">
             <img class="pose base" src="/iroha-tea-v1.png" draggable="false" alt="" />
             <img
               class="pose fade"
@@ -783,6 +840,26 @@ onBeforeUnmount(() => {
 
 .bounce.hit {
   animation: hit 0.32s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.bounce.shake {
+  animation: shake 0.6s ease-in-out;
+}
+
+@keyframes shake {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  20% {
+    transform: translateX(-2px);
+  }
+  45% {
+    transform: translateX(2px);
+  }
+  70% {
+    transform: translateX(-1px);
+  }
 }
 
 @keyframes hit {
