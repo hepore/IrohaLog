@@ -1,5 +1,7 @@
 import { createApp } from "vue";
-import App from "./App.vue";
+import PetApp from "./pet/PetApp.vue";
+import MainApp from "./main/MainApp.vue";
 import "./style.css";
 
-createApp(App).mount("#app");
+const isMain = location.hash.startsWith("#/main");
+createApp(isMain ? MainApp : PetApp).mount("#app");

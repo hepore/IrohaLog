@@ -117,13 +117,20 @@ cargo new t --bin; cd t; cargo build
 
 ```
 app/
-├── src/App.vue            全部交互与动效（单文件，约 500 行）
+├── src/pet/PetApp.vue     桌宠窗：陪伴、点击语义、派工便笺、提醒
+├── src/main/              主窗口：库 / 日历 / 设置
+│   ├── MainApp.vue        三个页签
+│   ├── LibraryView.vue    写入想做的事（主线/自由/Maybe）、编辑、移出
+│   ├── CalendarView.vue   日 / 周 / 月
+│   └── SettingsView.vue   节奏间隔、粘人度、一天结束时间
+├── src/shared/            两个窗口共用的数据层与派工逻辑
+│   ├── db.ts              SQLite、项目 CRUD、时段读写、日期工具
+│   └── offer.ts           派工顺序：主线未达周底线 → 自由 → 无事可做
 ├── src-tauri/             窗口配置、托盘、权限
-│   ├── tauri.conf.json    128×156、透明、无边框、置顶、不进任务栏
-│   └── src/lib.rs         托盘菜单（显示/隐藏、退出）
-├── public/                构建时从 ../assets/concept 拷贝，不入库
 └── scripts/copy-asset.mjs prebuild 钩子
 ```
+
+**两个窗口**：`pet`（透明、128×156、置顶）和 `main`（普通窗口，960×660，右键点她或托盘「打开账本」打开）。共用同一个 SQLite 文件。
 
 ### 构建
 

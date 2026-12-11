@@ -3,7 +3,18 @@ import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { LogicalPosition, LogicalSize } from "@tauri-apps/api/dpi";
 import { listen } from "@tauri-apps/api/event";
-import Database from "@tauri-apps/plugin-sql";
+import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
+import {
+  dayKey,
+  finishSegment,
+  getAllState,
+  lastNoteOf,
+  listProjects,
+  setState,
+  startSegment,
+  type Project,
+} from "../shared/db";
+import { pickOffer, type Offer } from "../shared/offer";
 
 /* ---------- 常量 ---------- */
 
@@ -11,7 +22,7 @@ const PET_W = 128;
 const PET_H = 156;
 
 type Phase = "idle" | "running" | "paused";
-type CardKind = "offer" | "picker" | "control" | "note" | "bubble" | "ledger";
+type CardKind = "offer" | "picker" | "control" | "note" | "bubble";
 
 const GEOM: Record<CardKind, { w: number; h: number }> = {
   offer: { w: 300, h: 340 },
@@ -19,14 +30,7 @@ const GEOM: Record<CardKind, { w: number; h: number }> = {
   control: { w: 280, h: 240 },
   note: { w: 300, h: 300 },
   bubble: { w: 290, h: 220 },
-  ledger: { w: 470, h: 560 },
 };
-
-const projects = [
-  { name: "画台灯", step: "先翻到上次那一页", quote: "灯罩左边那道反光太直", est: 20 },
-  { name: "那本小说", step: "打开文档，把上一版最后一句读一遍", quote: "这个月想把它压到八万字", est: 40 },
-  { name: "练一首老歌", step: "把琴拿出来，调个音", quote: "这首歌副歌一直唱不上去", est: 30 },
-];
 
 const ambientLines = [
   "三点了。",
@@ -43,7 +47,7 @@ const postureLine = "47 分钟了。起来走两步吧，我懒得说你第二�
 const phase = ref<Phase>("idle");
 const card = ref<CardKind | null>(null);
 const cardText = ref("");
-const projectIndex = ref(0);
+const offer = ref<Offer | null>(null);
 const swapUsed = ref(false);
 const elapsedSec = ref(0);
 const noteText = ref("");
@@ -53,21 +57,16 @@ const warmth = ref(100);
 const fast = ref(false);
 const dormant = ref(false);
 const geom = ref({ w: GEOM.offer.w, h: GEOM.offer.h });
-const ledgerDays = ref<
-  { day: string; rows: { id: number; time: string; project: string; dur: string; note: string }[]; total: string }[]
->([]);
 
 const win = getCurrentWindow();
 
-let db: Database | null = null;
-const stateCache = new Map<string, string>();
-
+let state: Record<string, string> = {};
+let segmentId: number | null = null;
 let sessionStart = 0;
 let pausedAt = 0;
 let pausedTotal = 0;
 let heartbeat: number | undefined;
 let bubbleTimer: number | undefined;
-
 let nextAmbientAt = 0;
 let nextPostureAt = 0;
 
@@ -76,14 +75,7 @@ let scale = 1;
 let expanded = false;
 let winQueue: Promise<void> = Promise.resolve();
 
-let pendingRecord:
-  | { day: string; start: string; project: string; seconds: number; note: string; kind: string }
-  | null = null;
-
-/* ---------- 派生 ---------- */
-
-const project = computed(() => projects[projectIndex.value]);
-
+const projectName = computed(() => offer.value?.project.name ?? "");
 const clock = computed(() => {
   const m = Math.floor(elapsedSec.value / 60).toString().padStart(2, "0");
   const s = (elapsedSec.value % 60).toString().padStart(2, "0");
@@ -93,140 +85,9 @@ const clock = computed(() => {
 function fmtDuration(sec: number): string {
   if (sec < 60) return `${sec} 秒`;
   const m = Math.floor(sec / 60);
-  if (m < 60) return `${m} 分钟`;
-  return `${Math.floor(m / 60)} 小时 ${m % 60} 分`;
+  return `${m} 分钟`;
 }
-
 const durationText = computed(() => fmtDuration(elapsedSec.value));
-
-/* ---------- 日期（日界 04:00） ---------- */
-
-function ymd(d: Date): string {
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-}
-
-function dayKey(input: Date): string {
-  const t = new Date(input);
-  if (t.getHours() < 4) t.setDate(t.getDate() - 1);
-  return ymd(t);
-}
-
-function diffDays(a: string, b: string): number {
-  const da = new Date(`${a}T12:00:00`).getTime();
-  const db2 = new Date(`${b}T12:00:00`).getTime();
-  return Math.max(0, Math.round((db2 - da) / 86400000));
-}
-
-/* ---------- 数据层 ---------- */
-
-async function openDb() {
-  db = await Database.load("sqlite:irohalog.db");
-  await db.execute(`CREATE TABLE IF NOT EXISTS segment (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    day_key TEXT NOT NULL,
-    project TEXT NOT NULL,
-    started_at TEXT NOT NULL,
-    ended_at TEXT,
-    active_ms INTEGER NOT NULL DEFAULT 0,
-    note TEXT,
-    source TEXT NOT NULL DEFAULT 'timer',
-    kind TEXT NOT NULL DEFAULT 'free'
-  )`);
-  await db.execute(`CREATE TABLE IF NOT EXISTS app_state (
-    key TEXT PRIMARY KEY,
-    value TEXT NOT NULL
-  )`);
-}
-
-async function loadState() {
-  if (!db) return;
-  const rows = await db.select<{ key: string; value: string }[]>("SELECT key, value FROM app_state");
-  for (const r of rows) stateCache.set(r.key, r.value);
-}
-
-async function setState(key: string, value: string) {
-  stateCache.set(key, value);
-  if (!db) return;
-  await db.execute(
-    "INSERT INTO app_state(key, value) VALUES ($1, $2) ON CONFLICT(key) DO UPDATE SET value = $2",
-    [key, value]
-  );
-}
-
-/* ---------- 亲近度 / 粘人度 ---------- */
-
-function decayDays(): number {
-  const c = stateCache.get("clinginess") ?? "normal";
-  if (c === "cold") return 4;
-  if (c === "clingy") return 21;
-  return 10;
-}
-
-async function applyDailyDecay() {
-  const today = dayKey(new Date());
-  const last = stateCache.get("last_day") ?? today;
-  if (last === today) return;
-
-  const rate = 100 / decayDays();
-  let days = diffDays(last, today);
-  let loss = 0;
-  if (stateCache.get("last_day_active") === "1" && days >= 1) {
-    loss += 2;
-    days -= 1;
-  }
-  loss += days * rate;
-
-  warmth.value = Math.max(0, Math.round(warmth.value - loss));
-  dormant.value = warmth.value <= 0;
-  await setState("warmth", String(warmth.value));
-  await setState("last_day", today);
-  await setState("last_day_active", "0");
-}
-
-async function touch(delta: number) {
-  if (dormant.value && delta > 0) dormant.value = false;
-  warmth.value = Math.max(0, Math.min(100, warmth.value + delta));
-  await setState("warmth", String(warmth.value));
-  await setState("last_day", dayKey(new Date()));
-  await setState("last_day_active", "1");
-}
-
-/* ---------- 调度参数 ---------- */
-
-function ambientDelayMs(): number {
-  if (fast.value) return 15000 + Math.random() * 20000;
-  const forced = Number(stateCache.get("ambient_seconds") ?? "0");
-  if (forced > 0) return forced * 1000;
-  const w = warmth.value;
-  let lo = 12 * 60;
-  let hi = 20 * 60;
-  if (w < 20) {
-    lo = 45 * 60;
-    hi = 90 * 60;
-  } else if (w < 50) {
-    lo = 30 * 60;
-    hi = 45 * 60;
-  } else if (w < 80) {
-    lo = 20 * 60;
-    hi = 30 * 60;
-  }
-  return (lo + Math.random() * (hi - lo)) * 1000;
-}
-
-function postureDelayMs(): number {
-  if (fast.value) return (60 + Math.random() * 30) * 1000;
-  const forced = Number(stateCache.get("posture_seconds") ?? "2400");
-  const sec = forced > 0 ? forced : 2400;
-  return sec * 1000;
-}
-
-function scheduleAmbient() {
-  nextAmbientAt = Date.now() + ambientDelayMs();
-}
-
-function schedulePosture() {
-  nextPostureAt = Date.now() + postureDelayMs();
-}
 
 /* ---------- 窗口几何 ---------- */
 
@@ -302,26 +163,55 @@ function say(text: string, secs = 8) {
   }
 }
 
-/* ---------- 提醒 ---------- */
+/* ---------- 派工 ---------- */
 
-function canSpeak(): boolean {
-  return phase.value === "idle" && card.value === null && !posture.value && !dormant.value;
-}
-
-function fireAmbient() {
-  if (!canSpeak()) {
-    scheduleAmbient();
+async function openOffer() {
+  const projects: Project[] = await listProjects();
+  if (projects.length === 0) {
+    say("库里还空着。先去写一件想做的事吧。", 6);
     return;
   }
-  const line = ambientLines[Math.floor(Math.random() * ambientLines.length)];
-  say(line, 8);
-  scheduleAmbient();
+  const today = dayKey(new Date());
+  const next = await pickOffer(projects, today, lastNoteOf);
+  if (!next) {
+    say("今天够了。去看那部电影吧。", 8);
+    return;
+  }
+  offer.value = next;
+  swapUsed.value = false;
+  openCard("offer");
 }
 
-function firePosture() {
-  posture.value = true;
-  nextPostureAt = Number.MAX_SAFE_INTEGER;
-  say(postureLine, 0);
+async function swapOffer() {
+  if (swapUsed.value) return;
+  swapUsed.value = true;
+  const projects = await listProjects();
+  if (!offer.value || projects.length < 2) return;
+  const idx = projects.findIndex((p) => p.id === offer.value!.project.id);
+  const other = projects[(idx + 1) % projects.length];
+  offer.value = {
+    project: other,
+    step: (await lastNoteOf(other.id)) ?? "先挑一处今天愿意动手的地方",
+    reason: "你把它放进了想做的事里",
+    estimate: other.default_min ?? 20,
+  };
+}
+
+async function showPicker() {
+  projects.value = await listProjects();
+  openCard("picker");
+}
+
+const projects = ref<Project[]>([]);
+
+async function pick(p: Project) {
+  offer.value = {
+    project: p,
+    step: (await lastNoteOf(p.id)) ?? "先挑一处今天愿意动手的地方",
+    reason: "你把它放进了想做的事里",
+    estimate: p.default_min ?? 20,
+  };
+  openCard("offer");
 }
 
 /* ---------- 交互 ---------- */
@@ -362,15 +252,25 @@ function bounce() {
   window.setTimeout(() => (bouncing.value = false), 320);
 }
 
-function onRightClick() {
-  if (card.value) {
-    closeCard();
-    return;
-  }
-  void openLedger();
+async function touch(delta: number) {
+  if (dormant.value && delta > 0) dormant.value = false;
+  warmth.value = Math.max(0, Math.min(100, warmth.value + delta));
+  await setState("warmth", String(warmth.value));
+  await setState("last_day", dayKey(new Date()));
+  await setState("last_day_active", "1");
 }
 
-function handleClick() {  void touch(2);
+async function refreshState() {
+  try {
+    state = await getAllState();
+  } catch {
+    /* 忽略 */
+  }
+}
+
+function handleClick() {
+  void touch(2);
+  void refreshState();
   bounce();
 
   if (posture.value) {
@@ -384,17 +284,26 @@ function handleClick() {  void touch(2);
     return;
   }
   if (phase.value === "idle") {
-    swapUsed.value = false;
-    openCard("offer");
+    void openOffer();
   } else {
     openCard("control");
   }
 }
 
-/* ---------- 派工与计时 ---------- */
+function onRightClick() {
+  if (card.value) {
+    closeCard();
+    return;
+  }
+  void openDashboard();
+}
 
-function acceptOffer() {
+/* ---------- 计时 ---------- */
+
+async function acceptOffer() {
+  if (!offer.value) return;
   void touch(4);
+  segmentId = await startSegment(offer.value.project);
   phase.value = "running";
   sessionStart = Date.now();
   pausedTotal = 0;
@@ -403,21 +312,6 @@ function acceptOffer() {
   say("行，那你去吧。我在这儿。", 5);
   scheduleAmbient();
   schedulePosture();
-}
-
-function swapOffer() {
-  if (swapUsed.value) return;
-  swapUsed.value = true;
-  projectIndex.value = (projectIndex.value + 1) % projects.length;
-}
-
-function showPicker() {
-  openCard("picker");
-}
-
-function pick(i: number) {
-  projectIndex.value = i;
-  openCard("offer");
 }
 
 function togglePause() {
@@ -431,15 +325,6 @@ function togglePause() {
 }
 
 function endSession() {
-  const started = new Date(sessionStart);
-  pendingRecord = {
-    day: dayKey(started),
-    start: started.toISOString(),
-    project: project.value.name,
-    seconds: elapsedSec.value,
-    note: "",
-    kind: "free",
-  };
   phase.value = "idle";
   noteText.value = "";
   openCard("note");
@@ -449,72 +334,73 @@ function endSession() {
 
 async function saveNote(withNote: boolean) {
   void touch(5);
-  if (pendingRecord) {
-    const rec = pendingRecord;
-    if (withNote) rec.note = noteText.value.trim();
-    pendingRecord = null;
-    if (db) {
-      try {
-        await db.execute(
-          `INSERT INTO segment (day_key, project, started_at, ended_at, active_ms, note, source, kind)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-          [
-            rec.day,
-            rec.project,
-            rec.start,
-            new Date().toISOString(),
-            rec.seconds * 1000,
-            rec.note,
-            "timer",
-            rec.kind,
-          ]
-        );
-      } catch (e) {
-        console.error("写入失败", e);
-      }
-    }
+  if (segmentId != null) {
+    await finishSegment(segmentId, elapsedSec.value * 1000, withNote ? noteText.value.trim() : "");
+    segmentId = null;
   }
   closeCard();
   say("嗯，不错。记下了。", 5);
 }
 
-/* ---------- 账本 ---------- */
+/* ---------- 提醒 ---------- */
 
-async function openLedger() {
-  if (!db) return;
-  const rows = await db.select<
-    { id: number; day_key: string; project: string; started_at: string; active_ms: number; note: string }[]
-  >("SELECT id, day_key, project, started_at, active_ms, note FROM segment ORDER BY started_at DESC LIMIT 300");
-
-  const map = new Map<
-    string,
-    { day: string; rows: { id: number; time: string; project: string; dur: string; note: string }[]; total: string }
-  >();
-  for (const r of rows) {
-    if (!map.has(r.day_key)) map.set(r.day_key, { day: r.day_key, rows: [], total: "" });
-    const time = new Date(r.started_at);
-    const hh = String(time.getHours()).padStart(2, "0");
-    const mm = String(time.getMinutes()).padStart(2, "0");
-    map.get(r.day_key)!.rows.push({
-      id: r.id,
-      time: `${hh}:${mm}`,
-      project: r.project,
-      dur: fmtDuration(Math.round((r.active_ms ?? 0) / 1000)),
-      note: r.note ?? "",
-    });
-  }
-  const days = [...map.values()].sort((a, b) => (a.day < b.day ? 1 : -1));
-  for (const d of days) {
-    const total = rows
-      .filter((r) => r.day_key === d.day)
-      .reduce((s, r) => s + Math.round((r.active_ms ?? 0) / 1000), 0);
-    d.total = fmtDuration(total);
-  }
-  ledgerDays.value = days;
-  openCard("ledger");
+function canSpeak(): boolean {
+  return phase.value === "idle" && card.value === null && !posture.value && !dormant.value;
 }
 
-/* ---------- 心跳 ---------- */
+function rhythmSeconds(): number {
+  const v = Number(state["rhythm_seconds"] ?? "2400");
+  return v > 0 ? v : 2400;
+}
+
+function ambientDelayMs(): number {
+  if (fast.value) return 15000 + Math.random() * 20000;
+  const forced = Number(state["ambient_seconds"] ?? "0");
+  if (forced > 0) return forced * 1000;
+  const w = warmth.value;
+  let lo = 12 * 60;
+  let hi = 20 * 60;
+  if (w < 20) {
+    lo = 45 * 60;
+    hi = 90 * 60;
+  } else if (w < 50) {
+    lo = 30 * 60;
+    hi = 45 * 60;
+  } else if (w < 80) {
+    lo = 20 * 60;
+    hi = 30 * 60;
+  }
+  return (lo + Math.random() * (hi - lo)) * 1000;
+}
+
+function postureDelayMs(): number {
+  if (fast.value) return (60 + Math.random() * 30) * 1000;
+  const forced = Number(state["posture_seconds"] ?? "0");
+  return (forced > 0 ? forced : rhythmSeconds()) * 1000;
+}
+
+function scheduleAmbient() {
+  nextAmbientAt = Date.now() + ambientDelayMs();
+}
+
+function schedulePosture() {
+  nextPostureAt = Date.now() + postureDelayMs();
+}
+
+function fireAmbient() {
+  if (!canSpeak()) {
+    scheduleAmbient();
+    return;
+  }
+  say(ambientLines[Math.floor(Math.random() * ambientLines.length)], 8);
+  scheduleAmbient();
+}
+
+function firePosture() {
+  posture.value = true;
+  nextPostureAt = Number.MAX_SAFE_INTEGER;
+  say(postureLine, 0);
+}
 
 function tick() {
   if (phase.value === "running") {
@@ -522,7 +408,6 @@ function tick() {
   }
   const now = Date.now();
   if (!posture.value && now >= nextPostureAt) {
-    // 有卡片开着时先不打断，15 秒后再看
     if (card.value === null && phase.value === "idle") {
       firePosture();
     } else {
@@ -531,6 +416,26 @@ function tick() {
   } else if (now >= nextAmbientAt) {
     fireAmbient();
   }
+}
+
+/* ---------- 主窗口 ---------- */
+
+async function openDashboard() {
+  const existing = await WebviewWindow.getByLabel("main");
+  if (existing) {
+    await existing.setFocus();
+    return;
+  }
+  new WebviewWindow("main", {
+    url: "index.html#/main",
+    title: "鲸账 · IrohaLog",
+    width: 960,
+    height: 660,
+    minWidth: 760,
+    minHeight: 520,
+    center: true,
+    resizable: true,
+  });
 }
 
 /* ---------- 生命周期 ---------- */
@@ -549,20 +454,17 @@ onMounted(async () => {
   }
 
   try {
-    await openDb();
-    await loadState();
-    warmth.value = Number(stateCache.get("warmth") ?? "100");
-    await applyDailyDecay();
+    state = await getAllState();
+    warmth.value = Number(state["warmth"] ?? "100");
     dormant.value = warmth.value <= 0;
   } catch (e) {
-    console.error("数据库初始化失败", e);
+    console.error("读取状态失败", e);
     say("数据库没起来：" + String((e as Error)?.message ?? e), 20);
   }
 
   unlistenTray = await listen<string>("tray", (event) => {
-    const id = event.payload;
-    if (id === "ledger") void openLedger();
-    if (id === "fast") {
+    if (event.payload === "ledger") void openDashboard();
+    if (event.payload === "fast") {
       fast.value = !fast.value;
       scheduleAmbient();
       schedulePosture();
@@ -590,29 +492,29 @@ onBeforeUnmount(() => {
   <div class="root">
     <div v-if="card" class="card-slot">
       <div class="card" :style="{ width: geom.w - 40 + 'px' }">
-        <template v-if="card === 'offer'">
-          <div class="title">{{ project.name }}</div>
-          <div class="step">{{ project.step }}</div>
-          <div class="quote">你上次写下「{{ project.quote }}」</div>
-          <div class="chip">约 {{ project.est }} 分钟</div>
+        <template v-if="card === 'offer' && offer">
+          <div class="title">{{ offer.project.name }}</div>
+          <div class="step">{{ offer.step }}</div>
+          <div class="quote">{{ offer.reason }}</div>
+          <div class="chip">约 {{ offer.estimate }} 分钟</div>
           <div class="row">
             <button class="btn primary" @click="acceptOffer">就这么办</button>
             <button class="btn" :disabled="swapUsed" @click="swapOffer">换一个</button>
-            <button class="btn" @click="showPicker">我自己选</button>
+            <button class="btn" @click="showPicker">自己选</button>
           </div>
         </template>
 
         <template v-else-if="card === 'picker'">
           <div class="title">挑一件</div>
           <div class="col">
-            <button v-for="(p, i) in projects" :key="p.name" class="btn wide" @click="pick(i)">
-              {{ p.name }}
+            <button v-for="p in projects" :key="p.id" class="btn wide" @click="pick(p)">
+              <span class="pdot" :style="{ background: p.color }" />{{ p.name }}
             </button>
           </div>
         </template>
 
         <template v-else-if="card === 'control'">
-          <div class="title">{{ project.name }}</div>
+          <div class="title">{{ projectName }}</div>
           <div class="meta">{{ phase === "paused" ? "已暂停" : "已记" }} {{ clock }}</div>
           <div class="row">
             <button class="btn primary" @click="endSession">结 束</button>
@@ -629,23 +531,6 @@ onBeforeUnmount(() => {
           <div class="row">
             <button class="btn primary" @click="saveNote(true)">保存</button>
             <button class="btn" @click="saveNote(false)">直接关掉</button>
-          </div>
-        </template>
-
-        <template v-else-if="card === 'ledger'">
-          <div class="title">账本</div>
-          <div v-if="ledgerDays.length === 0" class="meta">这页还空着。</div>
-          <div v-for="d in ledgerDays" :key="d.day" class="day">
-            <div class="day-head">{{ d.day }}</div>
-            <div v-for="r in d.rows" :key="r.id" class="rec">
-              <span class="rec-time">{{ r.time }}</span>
-              <span class="rec-name">{{ r.project }}</span>
-              <span class="rec-dur">{{ r.dur }}</span>
-            </div>
-            <div v-for="r in d.rows.filter((x) => x.note)" :key="'n' + r.id" class="rec-note">
-              「{{ r.note }}」
-            </div>
-            <div class="day-sum">累计 {{ d.total }}</div>
           </div>
         </template>
 
@@ -671,7 +556,7 @@ onBeforeUnmount(() => {
         </div>
       </div>
       <div v-if="phase !== 'idle'" class="pill">
-        <span class="dot"></span>{{ project.name }} · {{ clock }}
+        <span class="dot"></span>{{ projectName }} · {{ clock }}
       </div>
     </div>
   </div>
@@ -760,6 +645,7 @@ onBeforeUnmount(() => {
 
 .row {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   margin-top: 14px;
 }
@@ -771,15 +657,24 @@ onBeforeUnmount(() => {
   margin-top: 10px;
 }
 
+.pdot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 3px;
+  margin-right: 7px;
+}
+
 .btn {
   font-family: inherit;
   font-size: 12.5px;
-  padding: 6px 12px;
+  padding: 6px 10px;
   border-radius: 8px;
   border: 1px solid rgba(32, 42, 53, 0.3);
   background: transparent;
   color: #202a35;
   cursor: pointer;
+  white-space: nowrap;
   transition: opacity 0.12s ease, background 0.12s ease;
 }
 
@@ -825,54 +720,6 @@ onBeforeUnmount(() => {
 
 .input:focus {
   border-color: #b38a58;
-}
-
-.day {
-  margin-top: 16px;
-}
-
-.day-head {
-  font-size: 11.5px;
-  font-weight: 600;
-  color: #78746b;
-  margin-bottom: 6px;
-}
-
-.rec {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  font-size: 12.5px;
-  padding: 2px 0;
-}
-
-.rec-time {
-  color: #8a867c;
-  font-size: 11.5px;
-  min-width: 38px;
-}
-
-.rec-name {
-  flex: 1 1 auto;
-}
-
-.rec-dur {
-  color: #78746b;
-  font-size: 11.5px;
-}
-
-.rec-note {
-  margin-left: 46px;
-  font-size: 11.5px;
-  color: #8a867c;
-  line-height: 1.5;
-}
-
-.day-sum {
-  margin-top: 4px;
-  text-align: right;
-  font-size: 11px;
-  color: #8a867c;
 }
 
 .pet-slot {

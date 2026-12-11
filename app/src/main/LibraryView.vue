@@ -1,0 +1,470 @@
+<script setup lang="ts">
+import { computed, onMounted, ref } from "vue";
+import {
+  archiveProject,
+  createProject,
+  dayKey,
+  getState,
+  listProjects,
+  PALETTE,
+  segmentsBetween,
+  updateProject,
+  type Category,
+  type Project,
+} from "../shared/db";
+
+const projects = ref<Project[]>([]);
+const weekMinutes = ref<Record<number, number>>({});
+const totalMinutes = ref<Record<number, number>>({});
+const loading = ref(true);
+
+const editingId = ref<number | null>(null);
+const form = ref({
+  category: "free" as Category,
+  name: "",
+  color: PALETTE[0],
+  weekly_floor: null as number | null,
+  total_hours: null as number | null,
+  default_min: 20 as number | null,
+});
+
+const groups = computed(() => [
+  { key: "mainline" as Category, title: "主线", hint: "唯一会被催的，最多两件" },
+  { key: "free" as Category, title: "自由", hint: "只累计时长，不评价" },
+  { key: "maybe" as Category, title: "Maybe", hint: "冷藏库，前两类都没事可做时才翻出来" },
+]);
+
+function byCategory(c: Category): Project[] {
+  return projects.value.filter((p) => p.category === c);
+}
+
+async function reload() {
+  loading.value = true;
+  projects.value = await listProjects();
+  const today = dayKey(new Date());
+  const monday = (() => {
+    const d = new Date(`${today}T12:00:00`);
+    d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  })();
+
+  const thisWeek = await segmentsBetween(monday, today);
+  const all = await segmentsBetween("2000-01-01", "2999-12-31");
+  const wm: Record<number, number> = {};
+  const tm: Record<number, number> = {};
+  for (const s of thisWeek) {
+    if (s.project_id == null) continue;
+    wm[s.project_id] = (wm[s.project_id] ?? 0) + (s.active_ms ?? 0) / 60000;
+  }
+  for (const s of all) {
+    if (s.project_id == null) continue;
+    tm[s.project_id] = (tm[s.project_id] ?? 0) + (s.active_ms ?? 0) / 60000;
+  }
+  weekMinutes.value = wm;
+  totalMinutes.value = tm;
+  loading.value = false;
+}
+
+function fmtMin(min: number): string {
+  if (min < 1) return "0 分钟";
+  if (min < 60) return `${Math.round(min)} 分钟`;
+  const h = Math.floor(min / 60);
+  const m = Math.round(min % 60);
+  return m ? `${h} 小时 ${m} 分` : `${h} 小时`;
+}
+
+function startEdit(p: Project) {
+  editingId.value = p.id;
+  form.value = {
+    category: p.category,
+    name: p.name,
+    color: p.color,
+    weekly_floor: p.weekly_floor,
+    total_hours: p.total_hours,
+    default_min: p.default_min,
+  };
+  window.scrollTo({ top: 0, behavior: "smooth" });
+}
+
+function resetForm() {
+  editingId.value = null;
+  form.value = {
+    category: "free",
+    name: "",
+    color: PALETTE[0],
+    weekly_floor: null,
+    total_hours: null,
+    default_min: 20,
+  };
+}
+
+async function submit() {
+  const name = form.value.name.trim();
+  if (!name) return;
+
+  if (editingId.value != null) {
+    const existing = projects.value.find((p) => p.id === editingId.value);
+    if (existing) {
+      await updateProject({
+        ...existing,
+        category: form.value.category,
+        name,
+        color: form.value.color,
+        weekly_floor: form.value.category === "mainline" ? form.value.weekly_floor : null,
+        total_hours: form.value.category === "mainline" ? form.value.total_hours : null,
+        default_min: form.value.default_min,
+      });
+    }
+  } else {
+    await createProject({
+      category: form.value.category,
+      name,
+      color: form.value.color,
+      weekly_floor: form.value.category === "mainline" ? form.value.weekly_floor : null,
+      total_hours: form.value.category === "mainline" ? form.value.total_hours : null,
+      default_min: form.value.default_min,
+    });
+  }
+  resetForm();
+  await reload();
+}
+
+async function remove(p: Project) {
+  await archiveProject(p.id);
+  await reload();
+}
+
+onMounted(async () => {
+  await reload();
+  const hint = await getState("onboarded");
+  if (!hint && projects.value.length === 0) {
+    form.value.category = "mainline";
+    form.value.weekly_floor = 3;
+  }
+});
+</script>
+
+<template>
+  <div class="wrap">
+    <section class="editor">
+      <div class="editor-title">
+        {{ editingId ? "编辑" : "写下一件想做的事" }}
+      </div>
+      <div class="editor-row">
+        <div class="seg">
+          <button
+            v-for="g in groups"
+            :key="g.key"
+            :class="{ on: form.category === g.key }"
+            @click="form.category = g.key"
+          >
+            {{ g.title }}
+          </button>
+        </div>
+        <input
+          v-model="form.name"
+          class="text"
+          placeholder="比如：把台灯画完"
+          @keyup.enter="submit"
+        />
+        <button class="primary" :disabled="!form.name.trim()" @click="submit">
+          {{ editingId ? "保存" : "加进库里" }}
+        </button>
+        <button v-if="editingId" class="ghost" @click="resetForm">取消</button>
+      </div>
+      <div class="editor-row second">
+        <label v-if="form.category === 'mainline'" class="field">
+          每周底线
+          <input v-model.number="form.weekly_floor" type="number" min="0" step="0.5" />
+          小时
+        </label>
+        <label v-if="form.category === 'mainline'" class="field">
+          总目标
+          <input v-model.number="form.total_hours" type="number" min="0" step="1" />
+          小时
+        </label>
+        <label class="field">
+          预计一段
+          <input v-model.number="form.default_min" type="number" min="5" step="5" />
+          分钟
+        </label>
+        <div class="colors">
+          <button
+            v-for="c in PALETTE"
+            :key="c"
+            class="swatch"
+            :class="{ on: form.color === c }"
+            :style="{ background: c }"
+            @click="form.color = c"
+          />
+        </div>
+      </div>
+    </section>
+
+    <div v-if="loading" class="empty">读取中…</div>
+
+    <template v-else>
+      <div v-if="projects.length === 0" class="onboard">
+        <div class="onboard-title">先别急着许愿，只挑一件事。</div>
+        <div class="onboard-text">
+          大多数人第一天就列十件，然后一件也不做。<br />
+          建议先加<b>一件主线</b>（你愿意每周给它留时间的那件），再加两件自由项目。
+        </div>
+      </div>
+
+      <section v-for="g in groups" :key="g.key" class="group">
+        <header class="group-head">
+          <span class="group-title">{{ g.title }}</span>
+          <span class="group-hint">{{ g.hint }}</span>
+        </header>
+
+        <div v-if="byCategory(g.key).length === 0" class="group-empty">还没有</div>
+
+        <div v-for="p in byCategory(g.key)" :key="p.id" class="row">
+          <span class="dot" :style="{ background: p.color }" />
+          <span class="name">{{ p.name }}</span>
+          <span v-if="p.category === 'mainline' && p.weekly_floor" class="stat">
+            本周 {{ fmtMin(weekMinutes[p.id] ?? 0) }} / {{ p.weekly_floor }} 小时
+          </span>
+          <span v-else class="stat">累计 {{ fmtMin(totalMinutes[p.id] ?? 0) }}</span>
+          <button class="link" @click="startEdit(p)">编辑</button>
+          <button class="link danger" @click="remove(p)">移出</button>
+        </div>
+      </section>
+    </template>
+  </div>
+</template>
+
+<style scoped>
+.wrap {
+  max-width: 760px;
+}
+
+.editor {
+  border: 1px solid #e3dac7;
+  background: #fff;
+  border-radius: 12px;
+  padding: 16px 18px;
+  margin-bottom: 24px;
+}
+
+.editor-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  margin-bottom: 12px;
+}
+
+.editor-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.editor-row.second {
+  margin-top: 10px;
+}
+
+.seg {
+  display: flex;
+  border: 1px solid #e3dac7;
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.seg button {
+  font-family: inherit;
+  font-size: 12px;
+  padding: 6px 12px;
+  border: none;
+  background: #fff;
+  color: #78746b;
+  cursor: pointer;
+  border-right: 1px solid #e3dac7;
+}
+
+.seg button:last-child {
+  border-right: none;
+}
+
+.seg button.on {
+  background: #202a35;
+  color: #fbf7ef;
+}
+
+.text {
+  flex: 1 1 200px;
+  min-width: 160px;
+  font-family: inherit;
+  font-size: 13px;
+  padding: 7px 10px;
+  border: 1px solid #e3dac7;
+  border-radius: 8px;
+  outline: none;
+}
+
+.text:focus {
+  border-color: #b38a58;
+}
+
+.primary {
+  font-family: inherit;
+  font-size: 12.5px;
+  padding: 7px 16px;
+  border-radius: 8px;
+  border: 1px solid #202a35;
+  background: #202a35;
+  color: #fbf7ef;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.primary:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.ghost {
+  font-family: inherit;
+  font-size: 12.5px;
+  padding: 7px 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(32, 42, 53, 0.25);
+  background: transparent;
+  color: #202a35;
+  cursor: pointer;
+}
+
+.field {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: #78746b;
+}
+
+.field input {
+  width: 64px;
+  font-family: inherit;
+  font-size: 12.5px;
+  padding: 5px 7px;
+  border: 1px solid #e3dac7;
+  border-radius: 7px;
+  outline: none;
+}
+
+.colors {
+  display: flex;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.swatch {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  border: 2px solid transparent;
+  cursor: pointer;
+}
+
+.swatch.on {
+  border-color: #202a35;
+}
+
+.onboard {
+  border: 1px dashed #d8cdb8;
+  border-radius: 12px;
+  padding: 18px;
+  margin-bottom: 20px;
+  background: rgba(179, 138, 88, 0.06);
+}
+
+.onboard-title {
+  font-size: 14px;
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+
+.onboard-text {
+  font-size: 12.5px;
+  line-height: 1.7;
+  color: #78746b;
+}
+
+.group {
+  margin-bottom: 22px;
+}
+
+.group-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.group-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.group-hint {
+  font-size: 11.5px;
+  color: #a09a8e;
+}
+
+.group-empty {
+  font-size: 12px;
+  color: #b3ada1;
+  padding: 4px 0 8px;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  background: #fff;
+  border: 1px solid #eee6d8;
+  border-radius: 9px;
+  margin-bottom: 6px;
+}
+
+.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 3px;
+}
+
+.name {
+  font-size: 13px;
+}
+
+.stat {
+  margin-left: auto;
+  font-size: 11.5px;
+  color: #8a867c;
+}
+
+.link {
+  font-family: inherit;
+  font-size: 11.5px;
+  border: none;
+  background: transparent;
+  color: #8a867c;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+
+.link:hover {
+  color: #202a35;
+}
+
+.link.danger:hover {
+  color: #c85f55;
+}
+
+.empty {
+  font-size: 12.5px;
+  color: #8a867c;
+}
+</style>
