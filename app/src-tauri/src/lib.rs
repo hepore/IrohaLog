@@ -1,6 +1,35 @@
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
-use tauri::{Emitter, Manager};
+use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+
+/// 打开账本主窗口：已存在就显示并聚焦，否则新建
+fn open_dashboard(app: &tauri::AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+        return;
+    }
+
+    let _ = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html#/main".into()))
+        .title("鲸账 · IrohaLog")
+        .inner_size(960.0, 660.0)
+        .min_inner_size(760.0, 520.0)
+        .center()
+        .build();
+}
+
+fn toggle_pet(app: &tauri::AppHandle) {
+    if let Some(p) = app.get_webview_window("pet") {
+        let visible = p.is_visible().unwrap_or(true);
+        if visible {
+            let _ = p.hide();
+        } else {
+            let _ = p.show();
+            let _ = p.set_focus();
+        }
+    }
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -10,12 +39,9 @@ pub fn run() {
     #[cfg(desktop)]
     {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            if let Some(w) = app.get_webview_window("main") {
-                let _ = w.show();
-                let _ = w.set_focus();
-            }
             if let Some(p) = app.get_webview_window("pet") {
                 let _ = p.show();
+                let _ = p.set_focus();
             }
         }));
     }
@@ -26,7 +52,7 @@ pub fn run() {
         .setup(|app| {
             let ledger = MenuItem::with_id(app, "ledger", "打开账本", true, None::<&str>)?;
             let fast = MenuItem::with_id(app, "fast", "演示速度（20×）", true, None::<&str>)?;
-            let show = MenuItem::with_id(app, "show", "显示 / 隐藏", true, None::<&str>)?;
+            let show = MenuItem::with_id(app, "show", "显示 / 隐藏她", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&ledger, &fast, &show, &quit])?;
 
@@ -39,23 +65,20 @@ pub fn run() {
                     let id = event.id.as_ref().to_string();
                     match id.as_str() {
                         "quit" => app.exit(0),
-                        "show" => {
-                            if let Some(w) = app.get_webview_window("main") {
-                                let visible = w.is_visible().unwrap_or(true);
-                                if visible {
-                                    let _ = w.hide();
-                                } else {
-                                    let _ = w.show();
-                                }
-                            }
-                        }
+                        "ledger" => open_dashboard(app),
+                        "show" => toggle_pet(app),
                         _ => {
-                            // 交给前端处理：ledger / fast
-                            let _ = app.emit_to("main", "tray", id);
+                            // 其余交给前端（目前只有演示速度）
+                            let _ = app.emit_to("pet", "tray", id);
                         }
                     }
                 })
                 .build(app)?;
+
+            // 开发辅助：设 IROHALOG_OPEN_DASHBOARD=1 启动即开账本，省去点托盘
+            if std::env::var("IROHALOG_OPEN_DASHBOARD").ok().as_deref() == Some("1") {
+                open_dashboard(app.handle());
+            }
 
             Ok(())
         })

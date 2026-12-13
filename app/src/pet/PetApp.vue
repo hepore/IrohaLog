@@ -3,7 +3,6 @@ import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { LogicalPosition, LogicalSize } from "@tauri-apps/api/dpi";
 import { listen } from "@tauri-apps/api/event";
-import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import {
   dayKey,
   finishSegment,
@@ -294,11 +293,7 @@ function handleClick() {
 }
 
 function onRightClick() {
-  if (card.value) {
-    closeCard();
-    return;
-  }
-  void openDashboard();
+  // 账本只能从托盘打开（D59），右键不做事
 }
 
 /* ---------- 计时 ---------- */
@@ -449,26 +444,6 @@ function tick() {
   }
 }
 
-/* ---------- 主窗口 ---------- */
-
-async function openDashboard() {
-  const existing = await WebviewWindow.getByLabel("main");
-  if (existing) {
-    await existing.setFocus();
-    return;
-  }
-  new WebviewWindow("main", {
-    url: "index.html#/main",
-    title: "鲸账 · IrohaLog",
-    width: 960,
-    height: 660,
-    minWidth: 760,
-    minHeight: 520,
-    center: true,
-    resizable: true,
-  });
-}
-
 /* ---------- 生命周期 ---------- */
 
 let unlistenTray: (() => void) | undefined;
@@ -494,7 +469,6 @@ onMounted(async () => {
   }
 
   unlistenTray = await listen<string>("tray", (event) => {
-    if (event.payload === "ledger") void openDashboard();
     if (event.payload === "fast") {
       fast.value = !fast.value;
       scheduleAmbient();

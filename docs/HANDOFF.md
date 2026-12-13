@@ -14,6 +14,7 @@
 
 | 你想知道 | 读哪篇 |
 |---|---|
+| **代码怎么组织、改哪里做什么** | [ARCHITECTURE.md](ARCHITECTURE.md) |
 | 这个软件是什么、规则怎么定 | [DESIGN.md](DESIGN.md) |
 | 怎么实现（窗口 / 点击 / 提醒 / 数据库） | [SPEC.md](SPEC.md) |
 | 该画成什么样、交什么素材 | [ART_DIRECTION.md](ART_DIRECTION.md) |
