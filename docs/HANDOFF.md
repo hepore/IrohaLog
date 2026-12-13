@@ -132,6 +132,24 @@ app/
 
 **两个窗口**：`pet`（透明、128×156、置顶）和 `main`（普通窗口，960×660，右键点她或托盘「打开账本」打开）。共用同一个 SQLite 文件。
 
+### 启动方式（2026-12-13 起）
+
+| 项 | 值 |
+|---|---|
+| 安装位置 | `%LOCALAPPDATA%\IrohaLog\IrohaLog.exe` |
+| 开始菜单 | 搜 `IrohaLog` |
+| 桌面 | `IrohaLog.lnk` |
+| 开机自启 | 已开。快捷方式在 `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\IrohaLog.lnk`，删掉即关闭 |
+| 单实例 | 已接 `tauri-plugin-single-instance`：重复启动只会把已有窗口叫到前面，不会出现两只她 |
+
+重新构建后要再拷一次：
+
+```powershell
+Copy-Item app\src-tauri\target\release\app.exe "$env:LOCALAPPDATA\IrohaLog\IrohaLog.exe" -Force
+```
+
+（以后做了安装包就不用手动拷。）
+
 ### 构建
 
 ```powershell
