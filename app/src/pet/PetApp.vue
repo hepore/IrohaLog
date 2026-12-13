@@ -41,11 +41,6 @@ const ambientLines = [
 ];
 
 const postureLine = "47 分钟了。起来走两步吧，我懒得说你第二次。";
-const waterLines = [
-  "喝点水吧。杯子空了吧？",
-  "该补水了。我盯着呢。",
-  "嘴唇都干了，去接一杯。",
-];
 
 /* ---------- 状态 ---------- */
 
@@ -57,8 +52,9 @@ const swapUsed = ref(false);
 const elapsedSec = ref(0);
 const noteText = ref("");
 const bouncing = ref(false);
-const alert = ref<"posture" | "water" | null>(null);
+const alerting = ref(false);
 const shaking = ref(false);
+const progress = ref(0);
 const warmth = ref(100);
 const fast = ref(false);
 const dormant = ref(false);
@@ -75,7 +71,7 @@ let heartbeat: number | undefined;
 let bubbleTimer: number | undefined;
 let nextAmbientAt = 0;
 let nextPostureAt = 0;
-let nextWaterAt = 0;
+let postureIntervalMs = 0;
 
 let savedPos = { x: 0, y: 0 };
 let scale = 1;
@@ -280,12 +276,10 @@ function handleClick() {
   void refreshState();
   bounce();
 
-  if (alert.value) {
-    const kind = alert.value;
-    alert.value = null;
+  if (alerting.value) {
+    alerting.value = false;
     closeCard();
-    if (kind === "posture") schedulePosture();
-    else scheduleWater();
+    schedulePosture();
     return;
   }
   if (card.value) {
@@ -321,7 +315,6 @@ async function acceptOffer() {
   say("行，那你去吧。我在这儿。", 5);
   scheduleAmbient();
   schedulePosture();
-  scheduleWater();
 }
 
 function togglePause() {
@@ -340,7 +333,6 @@ function endSession() {
   openCard("note");
   scheduleAmbient();
   schedulePosture();
-  scheduleWater();
 }
 
 async function saveNote(withNote: boolean) {
@@ -356,7 +348,7 @@ async function saveNote(withNote: boolean) {
 /* ---------- 提醒 ---------- */
 
 function canSpeak(): boolean {
-  return phase.value === "idle" && card.value === null && alert.value === null && !dormant.value;
+  return phase.value === "idle" && card.value === null && !alerting.value && !dormant.value;
 }
 
 function rhythmSeconds(): number {
@@ -396,22 +388,14 @@ function postureDelayMs(): number {
   return (forced > 0 ? forced : rhythmSeconds()) * 1000;
 }
 
-function waterDelayMs(): number {
-  if (fast.value) return (90 + Math.random() * 40) * 1000;
-  const forced = Number(state["water_seconds"] ?? "0");
-  return (forced > 0 ? forced : 90 * 60) * 1000;
-}
-
 function scheduleAmbient() {
   nextAmbientAt = Date.now() + ambientDelayMs();
 }
 
 function schedulePosture() {
-  nextPostureAt = Date.now() + postureDelayMs();
-}
-
-function scheduleWater() {
-  nextWaterAt = Date.now() + waterDelayMs();
+  postureIntervalMs = postureDelayMs();
+  nextPostureAt = Date.now() + postureIntervalMs;
+  progress.value = 0;
 }
 
 function fireAmbient() {
@@ -423,16 +407,13 @@ function fireAmbient() {
   scheduleAmbient();
 }
 
-function fireAlert(kind: "posture" | "water") {
-  alert.value = kind;
-  if (kind === "posture") nextPostureAt = Number.MAX_SAFE_INTEGER;
-  else nextWaterAt = Number.MAX_SAFE_INTEGER;
+function firePosture() {
+  alerting.value = true;
+  nextPostureAt = Number.MAX_SAFE_INTEGER;
+  progress.value = 1;
   shaking.value = true;
   window.setTimeout(() => (shaking.value = false), 700);
-  say(
-    kind === "posture" ? postureLine : waterLines[Math.floor(Math.random() * waterLines.length)],
-    0
-  );
+  say(postureLine, 0);
 }
 
 function tick() {
@@ -442,29 +423,24 @@ function tick() {
   const now = Date.now();
   const busy = card.value !== null || phase.value !== "idle";
 
-  if (alert.value === null) {
+  if (!alerting.value) {
     if (stateOn("posture_enabled", true)) {
       if (now >= nextPostureAt) {
         if (!busy) {
-          fireAlert("posture");
+          firePosture();
           return;
         }
         nextPostureAt = now + 15000;
       }
-    } else if (now >= nextPostureAt) {
-      nextPostureAt = now + postureDelayMs();
-    }
-
-    if (stateOn("water_enabled", true)) {
-      if (now >= nextWaterAt) {
-        if (!busy) {
-          fireAlert("water");
-          return;
-        }
-        nextWaterAt = now + 15000;
+      if (postureIntervalMs > 0) {
+        const left = nextPostureAt - now;
+        progress.value = Math.max(0, Math.min(1, 1 - left / postureIntervalMs));
       }
-    } else if (now >= nextWaterAt) {
-      nextWaterAt = now + waterDelayMs();
+    } else {
+      progress.value = 0;
+      if (now >= nextPostureAt) {
+        nextPostureAt = now + postureDelayMs();
+      }
     }
   }
 
@@ -523,7 +499,6 @@ onMounted(async () => {
       fast.value = !fast.value;
       scheduleAmbient();
       schedulePosture();
-      scheduleWater();
     }
   });
 
@@ -532,7 +507,6 @@ onMounted(async () => {
 
   scheduleAmbient();
   schedulePosture();
-  scheduleWater();
   heartbeat = window.setInterval(tick, 1000);
 });
 
@@ -614,6 +588,13 @@ onBeforeUnmount(() => {
       </div>
       <div v-if="phase !== 'idle'" class="pill">
         <span class="dot"></span>{{ projectName }} · {{ clock }}
+      </div>
+      <div v-else-if="!alerting && !dormant" class="meter">
+        <div
+          class="meter-fill"
+          :class="{ near: progress > 0.8 }"
+          :style="{ width: Math.round(progress * 100) + '%' }"
+        />
       </div>
     </div>
   </div>
@@ -921,6 +902,29 @@ onBeforeUnmount(() => {
   background: #c85f55;
   flex: 0 0 auto;
   animation: blink 0.9s ease-in-out infinite;
+}
+
+.meter {
+  position: absolute;
+  left: 50%;
+  bottom: 7px;
+  width: 100px;
+  height: 3px;
+  transform: translateX(-50%);
+  background: rgba(32, 42, 53, 0.14);
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.meter-fill {
+  height: 100%;
+  background: rgba(32, 42, 53, 0.55);
+  border-radius: 2px;
+  transition: width 0.9s linear, background 0.6s ease;
+}
+
+.meter-fill.near {
+  background: #c85f55;
 }
 
 @keyframes blink {

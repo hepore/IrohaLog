@@ -6,8 +6,6 @@ const rhythm = ref(40);
 const clinginess = ref("normal");
 const dayEnd = ref("23:30");
 const postureOn = ref(true);
-const waterOn = ref(true);
-const waterMin = ref(90);
 const saved = ref(false);
 const dbPath = "%APPDATA%\\com.irohalog.app\\irohalog.db";
 
@@ -16,8 +14,6 @@ onMounted(async () => {
   clinginess.value = (await getState("clinginess")) ?? "normal";
   dayEnd.value = (await getState("day_end_time")) ?? "23:30";
   postureOn.value = ((await getState("posture_enabled")) ?? "1") === "1";
-  waterOn.value = ((await getState("water_enabled")) ?? "1") === "1";
-  waterMin.value = Number((await getState("water_seconds")) ?? "5400") / 60;
 });
 
 async function save() {
@@ -25,8 +21,6 @@ async function save() {
   await setState("clinginess", clinginess.value);
   await setState("day_end_time", dayEnd.value);
   await setState("posture_enabled", postureOn.value ? "1" : "0");
-  await setState("water_enabled", waterOn.value ? "1" : "0");
-  await setState("water_seconds", String(Math.round(waterMin.value * 60)));
   saved.value = true;
   setTimeout(() => (saved.value = false), 1600);
 }
@@ -47,31 +41,19 @@ async function save() {
     </section>
 
     <section class="card">
-      <h3>提醒</h3>
+      <h3>久坐提醒</h3>
       <p class="hint">
-        这两条是她"在场"的最低承诺：不管你多久没理她，这两个都会继续。全屏或游戏时暂未做成系统通知。
+        这是她"在场"的最低承诺：不管你多久没理她，这条都会继续。全屏或游戏时暂未做成系统通知。
+        她脚下那根细线是到下一次提醒的进度。
       </p>
 
       <div class="line">
-        <span class="label">久坐提醒</span>
+        <span class="label">提醒</span>
         <div class="seg small">
           <button :class="{ on: postureOn }" @click="postureOn = true">开</button>
           <button :class="{ on: !postureOn }" @click="postureOn = false">关</button>
         </div>
         <span class="note">每 {{ rhythm }} 分钟，按住姿势直到你点她</span>
-      </div>
-
-      <div class="line">
-        <span class="label">喝水提醒</span>
-        <div class="seg small">
-          <button :class="{ on: waterOn }" @click="waterOn = true">开</button>
-          <button :class="{ on: !waterOn }" @click="waterOn = false">关</button>
-        </div>
-        <div class="seg small">
-          <button v-for="v in [60, 90, 120]" :key="v" :class="{ on: waterMin === v }" @click="waterMin = v">
-            {{ v }} 分钟
-          </button>
-        </div>
       </div>
     </section>
 
