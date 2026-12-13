@@ -3,7 +3,7 @@ import { computed, onMounted, ref } from "vue";
 import {
   addDays,
   dayKey,
-  listProjects,
+  listAllProjects,
   mondayOf,
   segmentsBetween,
   ymd,
@@ -23,7 +23,7 @@ const DOW = ["一", "二", "三", "四", "五", "六", "日"];
 
 async function reload() {
   loading.value = true;
-  const projects: Project[] = await listProjects();
+  const projects: Project[] = await listAllProjects();
   const map: Record<number, string> = {};
   for (const p of projects) map[p.id] = p.color;
   colorOf.value = map;

@@ -13,6 +13,7 @@ export interface Project {
   default_min: number | null;
   status: string;
   created_at: string;
+  completed_at: string | null;
 }
 
 export interface Segment {
@@ -79,6 +80,12 @@ async function init(): Promise<Database> {
     await db.execute("ALTER TABLE segment ADD COLUMN project_id INTEGER");
   }
 
+  // 老库升级：完成时间
+  const pcols = await db.select<{ name: string }[]>("PRAGMA table_info(project)");
+  if (!pcols.some((c) => c.name === "completed_at")) {
+    await db.execute("ALTER TABLE project ADD COLUMN completed_at TEXT");
+  }
+
   return db;
 }
 
@@ -134,6 +141,41 @@ export async function updateProject(p: Project): Promise<void> {
 export async function archiveProject(id: number): Promise<void> {
   const db = await getDb();
   await db.execute("UPDATE project SET status = 'archived' WHERE id = $1", [id]);
+}
+
+/** 手动完结：不再参与派工，进「已完成」 */
+export async function completeProject(id: number): Promise<void> {
+  const db = await getDb();
+  await db.execute("UPDATE project SET status = 'done', completed_at = $1 WHERE id = $2", [
+    new Date().toISOString(),
+    id,
+  ]);
+}
+
+export async function reopenProject(id: number): Promise<void> {
+  const db = await getDb();
+  await db.execute("UPDATE project SET status = 'active', completed_at = NULL WHERE id = $1", [id]);
+}
+
+export async function listDoneProjects(): Promise<Project[]> {
+  const db = await getDb();
+  return db.select<Project[]>(
+    "SELECT * FROM project WHERE status = 'done' ORDER BY completed_at DESC, id DESC"
+  );
+}
+
+/** 所有项目（含已完结），主要给日历取颜色用 */
+export async function listAllProjects(): Promise<Project[]> {
+  const db = await getDb();
+  return db.select<Project[]>("SELECT * FROM project ORDER BY id");
+}
+
+export async function countActiveMainline(): Promise<number> {
+  const db = await getDb();
+  const rows = await db.select<{ n: number }[]>(
+    "SELECT COUNT(*) AS n FROM project WHERE status = 'active' AND category = 'mainline'"
+  );
+  return rows.length ? rows[0].n : 0;
 }
 
 /* ---------- 状态 ---------- */

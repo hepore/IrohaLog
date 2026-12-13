@@ -2,11 +2,15 @@
 import { computed, onMounted, ref } from "vue";
 import {
   archiveProject,
+  completeProject,
+  countActiveMainline,
   createProject,
   dayKey,
   getState,
+  listDoneProjects,
   listProjects,
   PALETTE,
+  reopenProject,
   segmentsBetween,
   updateProject,
   type Category,
@@ -14,6 +18,10 @@ import {
 } from "../shared/db";
 
 const projects = ref<Project[]>([]);
+const done = ref<Project[]>([]);
+const toast = ref("");
+let toastTimer: number | undefined;
+
 const weekMinutes = ref<Record<number, number>>({});
 const totalMinutes = ref<Record<number, number>>({});
 const loading = ref(true);
@@ -41,6 +49,7 @@ function byCategory(c: Category): Project[] {
 async function reload() {
   loading.value = true;
   projects.value = await listProjects();
+  done.value = await listDoneProjects();
   const today = dayKey(new Date());
   const monday = (() => {
     const d = new Date(`${today}T12:00:00`);
@@ -73,6 +82,12 @@ function fmtMin(min: number): string {
   return m ? `${h} 小时 ${m} 分` : `${h} 小时`;
 }
 
+function completedOn(p: Project): string {
+  if (!p.completed_at) return "";
+  const d = new Date(p.completed_at);
+  return `${d.getMonth() + 1} 月 ${d.getDate()} 日`;
+}
+
 function startEdit(p: Project) {
   editingId.value = p.id;
   form.value = {
@@ -102,7 +117,13 @@ async function submit() {
   const name = form.value.name.trim();
   if (!name) return;
 
-  if (editingId.value != null) {
+  const adding = editingId.value == null;
+  if (adding && form.value.category === "mainline" && (await countActiveMainline()) >= 2) {
+    showToast("主线最多两件。先完结一件，或者把它放进自由。");
+    return;
+  }
+
+  if (!adding) {
     const existing = projects.value.find((p) => p.id === editingId.value);
     if (existing) {
       await updateProject({
@@ -130,8 +151,41 @@ async function submit() {
 }
 
 async function remove(p: Project) {
-  await archiveProject(p.id);
-  await reload();
+  try {
+    await archiveProject(p.id);
+    await reload();
+  } catch (e) {
+    showToast("移出失败：" + String((e as Error)?.message ?? e));
+  }
+}
+
+function showToast(msg: string) {
+  toast.value = msg;
+  if (toastTimer !== undefined) clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => (toast.value = ""), 3200);
+}
+
+async function finish(p: Project) {
+  try {
+    const total = fmtMin(totalMinutes.value[p.id] ?? 0);
+    await completeProject(p.id);
+    await reload();
+    showToast(`完成了：${p.name} · 累计 ${total}`);
+  } catch (e) {
+    showToast("完结失败：" + String((e as Error)?.message ?? e));
+    console.error(e);
+  }
+}
+
+async function restore(p: Project) {
+  try {
+    await reopenProject(p.id);
+    await reload();
+    showToast(`又放回库里了：${p.name}`);
+  } catch (e) {
+    showToast("恢复失败：" + String((e as Error)?.message ?? e));
+    console.error(e);
+  }
 }
 
 onMounted(async () => {
@@ -227,11 +281,32 @@ onMounted(async () => {
             本周 {{ fmtMin(weekMinutes[p.id] ?? 0) }} / {{ p.weekly_floor }} 小时
           </span>
           <span v-else class="stat">累计 {{ fmtMin(totalMinutes[p.id] ?? 0) }}</span>
-          <button class="link" @click="startEdit(p)">编辑</button>
-          <button class="link danger" @click="remove(p)">移出</button>
+          <button class="act" @click="startEdit(p)">编辑</button>
+          <button class="act" @click="finish(p)">完成</button>
+          <button class="act danger" @click="remove(p)">移出</button>
+        </div>
+      </section>
+
+      <section v-if="done.length" class="group done-group">
+        <header class="group-head">
+          <span class="group-title">已完成</span>
+          <span class="group-hint">做完了就是做完了，不评等级</span>
+        </header>
+        <div v-for="p in done" :key="p.id" class="row done-row">
+          <span class="dot" :style="{ background: p.color }" />
+          <span class="name">{{ p.name }}</span>
+          <span class="stat">
+            {{ fmtMin(totalMinutes[p.id] ?? 0) }}<template v-if="p.completed_at">
+              · {{ completedOn(p) }}完成</template>
+          </span>
+          <button class="act" @click="restore(p)">放回库里</button>
         </div>
       </section>
     </template>
+
+    <transition name="toast">
+      <div v-if="toast" class="toast">{{ toast }}</div>
+    </transition>
   </div>
 </template>
 
@@ -455,6 +530,28 @@ onMounted(async () => {
   padding: 2px 4px;
 }
 
+.act {
+  font-family: inherit;
+  font-size: 11.5px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(32, 42, 53, 0.18);
+  background: #fff;
+  color: #5f6a74;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.act:hover {
+  background: rgba(32, 42, 53, 0.05);
+  color: #202a35;
+}
+
+.act.danger:hover {
+  color: #c85f55;
+  border-color: rgba(200, 95, 85, 0.45);
+}
+
 .link:hover {
   color: #202a35;
 }
@@ -466,5 +563,43 @@ onMounted(async () => {
 .empty {
   font-size: 12.5px;
   color: #8a867c;
+}
+
+.done-group {
+  margin-top: 30px;
+  padding-top: 6px;
+  border-top: 1px solid #eee6d8;
+}
+
+.done-row {
+  background: #faf7f1;
+}
+
+.done-row .name {
+  color: #78746b;
+}
+
+.toast {
+  position: fixed;
+  right: 22px;
+  bottom: 20px;
+  z-index: 20;
+  background: #202a35;
+  color: #fbf7ef;
+  font-size: 12.5px;
+  padding: 9px 16px;
+  border-radius: 9px;
+  box-shadow: 0 10px 26px rgba(32, 42, 53, 0.22);
+}
+
+.toast-enter-active,
+.toast-leave-active {
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+
+.toast-enter-from,
+.toast-leave-to {
+  opacity: 0;
+  transform: translateY(6px);
 }
 </style>
