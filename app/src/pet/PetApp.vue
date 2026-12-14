@@ -21,7 +21,7 @@ const PET_W = 128;
 const PET_H = 156;
 
 type Phase = "idle" | "running" | "paused";
-type CardKind = "offer" | "picker" | "control" | "note" | "bubble";
+type CardKind = "offer" | "picker" | "control" | "note" | "bubble" | "stop";
 
 const GEOM: Record<CardKind, { w: number; h: number }> = {
   offer: { w: 300, h: 340 },
@@ -29,6 +29,7 @@ const GEOM: Record<CardKind, { w: number; h: number }> = {
   control: { w: 280, h: 240 },
   note: { w: 300, h: 300 },
   bubble: { w: 290, h: 220 },
+  stop: { w: 300, h: 260 },
 };
 
 const ambientLines = [
@@ -54,6 +55,8 @@ const bouncing = ref(false);
 const alerting = ref(false);
 const shaking = ref(false);
 const progress = ref(0);
+const stopped = ref(false);
+const stopProgress = ref(0);
 const warmth = ref(100);
 const fast = ref(false);
 const dormant = ref(false);
@@ -71,6 +74,9 @@ let bubbleTimer: number | undefined;
 let nextAmbientAt = 0;
 let nextPostureAt = 0;
 let postureIntervalMs = 0;
+let postureRemainingMs = 0;
+let stopAt = 0;
+let stopIntervalMs = 0;
 
 let savedPos = { x: 0, y: 0 };
 let scale = 1;
@@ -287,6 +293,8 @@ function handleClick() {
   }
   if (phase.value === "idle") {
     void openOffer();
+  } else if (stopped.value) {
+    openCard("stop");
   } else {
     openCard("control");
   }
@@ -306,28 +314,80 @@ async function acceptOffer() {
   sessionStart = Date.now();
   pausedTotal = 0;
   elapsedSec.value = 0;
+  stopped.value = false;
+  stopProgress.value = 0;
+
+  // 主线按节奏间隔停表；自由 / Maybe 连续计时
+  if (offer.value.project.category === "mainline") {
+    stopIntervalMs = rhythmSeconds() * 1000;
+    stopAt = Date.now() + stopIntervalMs;
+  } else {
+    stopIntervalMs = 0;
+  }
+
+  pausePosture(); // 久坐时钟挂起，不归零
   closeCard();
   say("行，那你去吧。我在这儿。", 5);
   scheduleAmbient();
-  schedulePosture();
 }
 
 function togglePause() {
+  if (stopped.value) return; // 停表状态由 stop 卡处理
   if (phase.value === "running") {
     pausedAt = Date.now();
     phase.value = "paused";
   } else if (phase.value === "paused") {
-    pausedTotal += Date.now() - pausedAt;
+    const delta = Date.now() - pausedAt;
+    pausedTotal += delta;
     phase.value = "running";
+    if (stopIntervalMs > 0) stopAt += delta;
   }
 }
 
 function endSession() {
   phase.value = "idle";
+  stopped.value = false;
+  stopIntervalMs = 0;
+  stopProgress.value = 0;
   noteText.value = "";
   openCard("note");
   scheduleAmbient();
-  schedulePosture();
+  resumePosture();
+}
+
+/* ---------- 主线停表 ---------- */
+
+function fireStop() {
+  stopped.value = true;
+  stopProgress.value = 1;
+  pausedAt = Date.now();
+  phase.value = "paused";
+  openCard("stop");
+}
+
+function resumeStop() {
+  if (!stopped.value) return;
+  stopped.value = false;
+  pausedTotal += Date.now() - pausedAt;
+  phase.value = "running";
+  stopAt = Date.now() + stopIntervalMs;
+  stopProgress.value = 0;
+  closeCard();
+  say("行，接着来。", 4);
+}
+
+function pausePosture() {
+  if (nextPostureAt > 0 && nextPostureAt < Number.MAX_SAFE_INTEGER) {
+    postureRemainingMs = Math.max(0, nextPostureAt - Date.now());
+    nextPostureAt = Number.MAX_SAFE_INTEGER;
+  }
+}
+
+function resumePosture() {
+  if (postureRemainingMs > 0) {
+    nextPostureAt = Date.now() + postureRemainingMs;
+    postureRemainingMs = 0;
+  }
 }
 
 async function saveNote(withNote: boolean) {
@@ -412,10 +472,22 @@ function firePosture() {
 }
 
 function tick() {
-  if (phase.value === "running") {
-    elapsedSec.value = Math.floor((Date.now() - sessionStart - pausedTotal) / 1000);
-  }
   const now = Date.now();
+
+  if (phase.value === "running") {
+    elapsedSec.value = Math.floor((now - sessionStart - pausedTotal) / 1000);
+  }
+
+  // 主线停表倒计时（只在 running 且未停表时推进）
+  if (phase.value === "running" && !stopped.value && stopIntervalMs > 0) {
+    const left = stopAt - now;
+    stopProgress.value = Math.max(0, Math.min(1, 1 - left / stopIntervalMs));
+    if (now >= stopAt) {
+      fireStop();
+      return;
+    }
+  }
+
   const busy = card.value !== null || phase.value !== "idle";
 
   if (!alerting.value) {
@@ -427,7 +499,8 @@ function tick() {
         }
         nextPostureAt = now + 15000;
       }
-      if (postureIntervalMs > 0) {
+      // 会话期间久坐挂起，进度条冻结
+      if (postureIntervalMs > 0 && postureRemainingMs === 0) {
         const left = nextPostureAt - now;
         progress.value = Math.max(0, Math.min(1, 1 - left / postureIntervalMs));
       }
@@ -529,6 +602,17 @@ onBeforeUnmount(() => {
           </div>
         </template>
 
+        <template v-else-if="card === 'stop'">
+          <div class="title">{{ projectName }} · 停在这儿了</div>
+          <div class="step">
+            已经 {{ clock }}，起来走两步。表停着不走，你回来说一声再继续。
+          </div>
+          <div class="row">
+            <button class="btn primary" @click="resumeStop">继续</button>
+            <button class="btn" @click="endSession">结束</button>
+          </div>
+        </template>
+
         <template v-else-if="card === 'note'">
           <div class="title">已记 {{ durationText }}</div>
           <div class="meta">给下次的自己留句话（可空）</div>
@@ -560,8 +644,19 @@ onBeforeUnmount(() => {
           </div>
         </div>
       </div>
-      <div v-if="phase !== 'idle'" class="pill">
-        <span class="dot"></span>{{ projectName }} · {{ clock }}
+      <div v-if="phase !== 'idle'" class="session">
+        <div class="pill">
+          <span class="dot" :class="{ hold: stopped }"></span>
+          <span class="ptime">{{ clock }}</span>
+          <span class="pname">{{ stopped ? "已暂停" : projectName }}</span>
+        </div>
+        <div v-if="stopIntervalMs > 0" class="sbar">
+          <div
+            class="sbar-fill"
+            :class="{ near: stopProgress > 0.8, hold: stopped }"
+            :style="{ width: Math.round(stopProgress * 100) + '%' }"
+          />
+        </div>
       </div>
       <div v-else-if="!alerting && !dormant" class="meter">
         <div
@@ -851,15 +946,23 @@ onBeforeUnmount(() => {
   opacity: 1;
 }
 
-.pill {
+.session {
   position: absolute;
   left: 50%;
-  bottom: 0;
+  bottom: 3px;
   transform: translateX(-50%);
   display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  width: 128px;
+}
+
+.pill {
+  display: inline-flex;
   align-items: center;
   gap: 5px;
-  max-width: 128px;
+  max-width: 124px;
   padding: 2px 9px;
   border-radius: 9px;
   background: rgba(32, 42, 53, 0.94);
@@ -869,6 +972,42 @@ onBeforeUnmount(() => {
   overflow: hidden;
 }
 
+.ptime {
+  font-variant-numeric: tabular-nums;
+  flex: 0 0 auto;
+}
+
+.pname {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  color: rgba(251, 247, 239, 0.72);
+}
+
+.sbar {
+  width: 100px;
+  height: 3px;
+  border-radius: 2px;
+  background: rgba(32, 42, 53, 0.14);
+  overflow: hidden;
+}
+
+.sbar-fill {
+  height: 100%;
+  border-radius: 2px;
+  background: rgba(32, 42, 53, 0.55);
+  transition: width 0.9s linear, background 0.6s ease;
+}
+
+.sbar-fill.near {
+  background: #c85f55;
+}
+
+.sbar-fill.hold {
+  background: #c85f55;
+  opacity: 0.75;
+}
+
 .dot {
   width: 5px;
   height: 5px;
@@ -876,6 +1015,11 @@ onBeforeUnmount(() => {
   background: #c85f55;
   flex: 0 0 auto;
   animation: blink 0.9s ease-in-out infinite;
+}
+
+.dot.hold {
+  background: #b3ada1;
+  animation: none;
 }
 
 .meter {
