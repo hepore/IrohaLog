@@ -319,6 +319,7 @@ onMounted(async () => {
 <style scoped>
 .wrap {
   max-width: 760px;
+  margin: 0 auto;
 }
 
 .editor {

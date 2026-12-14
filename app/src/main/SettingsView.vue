@@ -89,6 +89,7 @@ async function save() {
 <style scoped>
 .wrap {
   max-width: 640px;
+  margin: 0 auto;
 }
 
 .card {

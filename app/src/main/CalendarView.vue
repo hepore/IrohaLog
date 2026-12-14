@@ -372,6 +372,7 @@ function gotoDay(key: string) {
 <style scoped>
 .wrap {
   max-width: 900px;
+  margin: 0 auto;
 }
 
 .head {
