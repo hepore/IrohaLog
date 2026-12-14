@@ -80,5 +80,13 @@ const tab = ref<Tab>("library");
   flex: 1 1 auto;
   overflow: auto;
   padding: 20px 22px 28px;
+  /* Keep the content scrollable without the heavy native rail in the ledger. */
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.body::-webkit-scrollbar {
+  width: 0;
+  height: 0;
 }
 </style>

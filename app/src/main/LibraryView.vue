@@ -101,12 +101,17 @@ function startEdit(p: Project) {
   window.scrollTo({ top: 0, behavior: "smooth" });
 }
 
+function nextColor(): string {
+  const used = new Set(projects.value.map((p) => p.color));
+  return PALETTE.find((c) => !used.has(c)) ?? PALETTE[projects.value.length % PALETTE.length];
+}
+
 function resetForm() {
   editingId.value = null;
   form.value = {
     category: "free",
     name: "",
-    color: PALETTE[0],
+    color: nextColor(),
     weekly_floor: null,
     total_hours: null,
     default_min: 20,
@@ -190,6 +195,7 @@ async function restore(p: Project) {
 
 onMounted(async () => {
   await reload();
+  resetForm();
   const hint = await getState("onboarded");
   if (!hint && projects.value.length === 0) {
     form.value.category = "mainline";

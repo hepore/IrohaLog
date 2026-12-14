@@ -13,32 +13,47 @@ import {
 
 type Mode = "day" | "week" | "month";
 
+interface Slice {
+  key: string;
+  name: string;
+  color: string;
+  ms: number;
+}
+
 const mode = ref<Mode>("day");
 const cursor = ref(dayKey(new Date()));
 const segments = ref<Segment[]>([]);
-const colorOf = ref<Record<number, string>>({});
+const projMap = ref<Record<number, Project>>({});
 const loading = ref(true);
+const error = ref("");
 
 const DOW = ["一", "二", "三", "四", "五", "六", "日"];
 
 async function reload() {
   loading.value = true;
-  const projects: Project[] = await listAllProjects();
-  const map: Record<number, string> = {};
-  for (const p of projects) map[p.id] = p.color;
-  colorOf.value = map;
+  error.value = "";
+  try {
+    const projects = await listAllProjects();
+    const map: Record<number, Project> = {};
+    for (const p of projects) map[p.id] = p;
+    projMap.value = map;
 
-  if (mode.value === "day") {
-    segments.value = await segmentsBetween(cursor.value, cursor.value);
-  } else if (mode.value === "week") {
-    const mon = mondayOf(cursor.value);
-    segments.value = await segmentsBetween(mon, addDays(mon, 6));
-  } else {
-    const first = `${cursor.value.slice(0, 7)}-01`;
-    const start = mondayOf(first);
-    segments.value = await segmentsBetween(start, addDays(start, 41));
+    if (mode.value === "day") {
+      segments.value = await segmentsBetween(cursor.value, cursor.value);
+    } else if (mode.value === "week") {
+      const mon = mondayOf(cursor.value);
+      segments.value = await segmentsBetween(mon, addDays(mon, 6));
+    } else {
+      const first = `${cursor.value.slice(0, 7)}-01`;
+      const start = mondayOf(first);
+      segments.value = await segmentsBetween(start, addDays(start, 41));
+    }
+  } catch (e) {
+    segments.value = [];
+    error.value = `日历读取失败：${String((e as Error)?.message ?? e)}`;
+  } finally {
+    loading.value = false;
   }
-  loading.value = false;
 }
 
 onMounted(reload);
@@ -64,6 +79,67 @@ function toToday() {
   void reload();
 }
 
+/* ---------- 通用 ---------- */
+
+function fmtDur(ms: number): string {
+  const min = Math.round(ms / 60000);
+  if (min < 1) return "不到 1 分钟";
+  if (min < 60) return `${min} 分钟`;
+  const h = Math.floor(min / 60);
+  const m = min % 60;
+  return m ? `${h} 小时 ${m} 分` : `${h} 小时`;
+}
+
+function shortDur(ms: number): string {
+  const min = Math.round(ms / 60000);
+  if (min < 60) return `${min}分`;
+  const h = min / 60;
+  return `${h >= 10 ? Math.round(h) : h.toFixed(1)}h`;
+}
+
+function colorOf(pid: number | null): string {
+  if (pid == null) return "#9aa3ad";
+  return projMap.value[pid]?.color ?? "#8a867c";
+}
+
+function nameOf(s: Segment): string {
+  if (s.project_id == null) return "临时";
+  return projMap.value[s.project_id]?.name ?? s.project;
+}
+
+/** 把一天的时段聚合成"项目 → 时长"，按长的在前 */
+function slicesOf(daySegs: Segment[]): Slice[] {
+  const map = new Map<string, Slice>();
+  for (const s of daySegs) {
+    const key = s.project_id == null ? "temp" : String(s.project_id);
+    const cur =
+      map.get(key) ??
+      ({ key, name: nameOf(s), color: colorOf(s.project_id), ms: 0 } as Slice);
+    cur.ms += s.active_ms ?? 0;
+    map.set(key, cur);
+  }
+  return [...map.values()].filter((x) => x.ms > 0).sort((a, b) => b.ms - a.ms);
+}
+
+function totalOf(segs: Segment[]): number {
+  return segs.reduce((s, r) => s + (r.active_ms ?? 0), 0);
+}
+
+/* ---------- 图例 ---------- */
+
+const legend = computed(() => {
+  const map = new Map<string, Slice>();
+  for (const s of segments.value) {
+    const key = s.project_id == null ? "temp" : String(s.project_id);
+    const cur =
+      map.get(key) ??
+      ({ key, name: nameOf(s), color: colorOf(s.project_id), ms: 0 } as Slice);
+    cur.ms += s.active_ms ?? 0;
+    map.set(key, cur);
+  }
+  return [...map.values()].filter((x) => x.ms > 0).sort((a, b) => b.ms - a.ms);
+});
+
 /* ---------- 标题 ---------- */
 
 const title = computed(() => {
@@ -86,55 +162,50 @@ function hhmm(iso: string): string {
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
-function fmtDur(ms: number): string {
-  const min = Math.round(ms / 60000);
-  if (min < 1) return "不到 1 分钟";
-  if (min < 60) return `${min} 分钟`;
-  const h = Math.floor(min / 60);
-  const m = min % 60;
-  return m ? `${h} 小时 ${m} 分` : `${h} 小时`;
-}
-
-const dayTotal = computed(() => segments.value.reduce((s, r) => s + (r.active_ms ?? 0), 0));
-
 const dayRows = computed(() =>
   segments.value.map((s) => ({
     id: s.id,
     time: hhmm(s.started_at),
-    name: s.project,
+    name: nameOf(s),
     dur: fmtDur(s.active_ms ?? 0),
     note: s.note ?? "",
-    color: s.project_id != null ? colorOf.value[s.project_id] ?? "#8a867c" : "#8a867c",
+    color: colorOf(s.project_id),
   }))
 );
 
+const dayTotal = computed(() => totalOf(segments.value));
+
 /* ---------- 周视图 ---------- */
 
-const WEEK_H = 672; // 24h * 28px
-const weekStart = computed(() => mondayOf(cursor.value));
+const WEEK_H = 672; // 24h × 28px
 
 const weekCols = computed(() =>
   Array.from({ length: 7 }, (_, i) => {
-    const key = addDays(weekStart.value, i);
+    const key = addDays(mondayOf(cursor.value), i);
+    const daySegs = segments.value.filter((s) => s.day_key === key);
     return {
       key,
       label: `周${DOW[i]}`,
       date: Number(key.slice(8)),
       isToday: key === dayKey(new Date()),
-      blocks: segments.value
-        .filter((s) => s.day_key === key)
-        .map((s) => {
-          const d = new Date(s.started_at);
-          const startMin = d.getHours() * 60 + d.getMinutes();
-          const durMin = Math.max(4, Math.round((s.active_ms ?? 0) / 60000));
-          return {
-            id: s.id,
-            top: (startMin / 1440) * WEEK_H,
-            height: Math.max(5, (durMin / 1440) * WEEK_H),
-            color: s.project_id != null ? colorOf.value[s.project_id] ?? "#8a867c" : "#8a867c",
-            label: s.project,
-          };
-        }),
+      total: totalOf(daySegs),
+      stack: slicesOf(daySegs),
+      blocks: daySegs.map((s) => {
+        const d = new Date(s.started_at);
+        const startMin = d.getHours() * 60 + d.getMinutes();
+        const durMin = Math.max(4, Math.round((s.active_ms ?? 0) / 60000));
+        const height = Math.max(6, (durMin / 1440) * WEEK_H);
+        return {
+          id: s.id,
+          top: (startMin / 1440) * WEEK_H,
+          height,
+          color: colorOf(s.project_id),
+          label: nameOf(s),
+          time: hhmm(s.started_at),
+          dur: shortDur(s.active_ms ?? 0),
+          showLabel: height >= 15,
+        };
+      }),
     };
   })
 );
@@ -144,28 +215,22 @@ const weekCols = computed(() =>
 const monthCells = computed(() => {
   const first = `${cursor.value.slice(0, 7)}-01`;
   const start = mondayOf(first);
-  const byDay: Record<string, { ms: number; color: string }> = {};
-  for (const s of segments.value) {
-    const rec = byDay[s.day_key] ?? { ms: 0, color: "#8a867c" };
-    rec.ms += s.active_ms ?? 0;
-    if ((s.active_ms ?? 0) > 0 && (rec.ms === 0 || true)) {
-      rec.color = s.project_id != null ? colorOf.value[s.project_id] ?? "#8a867c" : "#8a867c";
-    }
-    byDay[s.day_key] = rec;
-  }
   const monthPrefix = cursor.value.slice(0, 7);
   return Array.from({ length: 42 }, (_, i) => {
     const key = addDays(start, i);
-    const rec = byDay[key];
-    const minutes = rec ? rec.ms / 60000 : 0;
+    const daySegs = segments.value.filter((s) => s.day_key === key);
+    const stack = slicesOf(daySegs);
+    const total = totalOf(daySegs);
     return {
       key,
       date: Number(key.slice(8)),
       inMonth: key.startsWith(monthPrefix),
       isToday: key === dayKey(new Date()),
-      minutes,
-      color: rec ? rec.color : "#8a867c",
-      alpha: Math.min(0.82, minutes / 180),
+      total,
+      stack,
+      title: stack.length
+        ? stack.map((s) => `${s.name} ${fmtDur(s.ms)}`).join(" · ")
+        : "空着",
     };
   });
 });
@@ -193,7 +258,14 @@ function gotoDay(key: string) {
       <button class="today" @click="toToday">今天</button>
     </header>
 
+    <div class="legend" v-if="legend.length">
+      <span v-for="p in legend" :key="p.key" class="lg">
+        <i :style="{ background: p.color }" />{{ p.name }}
+      </span>
+    </div>
+
     <div v-if="loading" class="empty">读取中…</div>
+    <div v-else-if="error" class="empty error">{{ error }}</div>
 
     <!-- 日 -->
     <template v-else-if="mode === 'day'">
@@ -215,13 +287,20 @@ function gotoDay(key: string) {
       <div class="week">
         <div class="week-head">
           <div class="gutter" />
-          <div
-            v-for="c in weekCols"
-            :key="c.key"
-            class="col-head"
-            :class="{ today: c.isToday }"
-          >
-            周{{ DOW[weekCols.indexOf(c)] }} <span class="num">{{ c.date }}</span>
+          <div v-for="c in weekCols" :key="c.key" class="col-head" :class="{ today: c.isToday }">
+            <div class="ch-top">周{{ DOW[weekCols.indexOf(c)] }} <b>{{ c.date }}</b></div>
+            <div class="ch-meta">
+              <template v-if="c.total">{{ shortDur(c.total) }}</template>
+              <template v-else>—</template>
+            </div>
+            <div class="stack thin" v-if="c.total">
+              <span
+                v-for="s in c.stack"
+                :key="s.key"
+                :style="{ background: s.color, flexGrow: s.ms }"
+                :title="`${s.name} ${fmtDur(s.ms)}`"
+              />
+            </div>
           </div>
         </div>
         <div class="week-body">
@@ -234,8 +313,27 @@ function gotoDay(key: string) {
               v-for="b in c.blocks"
               :key="b.id"
               class="block"
-              :style="{ top: b.top + 'px', height: b.height + 'px', background: b.color }"
-              :title="b.label"
+              :style="{
+                top: b.top + 'px',
+                height: b.height + 'px',
+                background: b.color + '2E',
+                borderLeftColor: b.color,
+              }"
+              :title="`${b.label} · ${b.time} · ${b.dur}`"
+            >
+              <span v-if="b.showLabel">{{ b.label }}</span>
+            </div>
+          </div>
+        </div>
+        <div class="week-foot">
+          <span class="foot-label">本周</span>
+          <span>{{ shortDur(totalOf(segments)) }}</span>
+          <div class="stack foot-stack" v-if="totalOf(segments) > 0">
+            <span
+              v-for="s in slicesOf(segments)"
+              :key="s.key"
+              :style="{ background: s.color, flexGrow: s.ms }"
+              :title="`${s.name} ${fmtDur(s.ms)}`"
             />
           </div>
         </div>
@@ -253,15 +351,18 @@ function gotoDay(key: string) {
           :key="c.key"
           class="mcell"
           :class="{ out: !c.inMonth, today: c.isToday }"
+          :title="c.title"
           @click="gotoDay(c.key)"
         >
           <span class="mdate">{{ c.date }}</span>
-          <span
-            v-if="c.minutes > 0"
-            class="heat"
-            :style="{ background: c.color, opacity: 0.18 + c.alpha * 0.82 }"
-          />
-          <span v-if="c.minutes >= 1" class="mmins">{{ Math.round(c.minutes) }}′</span>
+          <span v-if="c.total" class="mtotal">{{ shortDur(c.total) }}</span>
+          <span v-if="c.total" class="stack mstack">
+            <span
+              v-for="s in c.stack"
+              :key="s.key"
+              :style="{ background: s.color, flexGrow: s.ms }"
+            />
+          </span>
         </button>
       </div>
     </template>
@@ -277,7 +378,7 @@ function gotoDay(key: string) {
   display: flex;
   align-items: center;
   gap: 14px;
-  margin-bottom: 16px;
+  margin-bottom: 12px;
 }
 
 .modes {
@@ -343,10 +444,57 @@ function gotoDay(key: string) {
   cursor: pointer;
 }
 
+/* 图例 */
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin-bottom: 12px;
+}
+
+.lg {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: #78746b;
+}
+
+.lg i {
+  width: 9px;
+  height: 9px;
+  border-radius: 3px;
+}
+
+/* 堆叠条 */
+.stack {
+  display: flex;
+  gap: 1px;
+  height: 6px;
+  border-radius: 3px;
+  overflow: hidden;
+  background: rgba(32, 42, 53, 0.06);
+}
+
+.stack > span {
+  display: block;
+  height: 100%;
+  min-width: 2px;
+}
+
+.stack.thin {
+  height: 3px;
+  border-radius: 2px;
+}
+
 .empty {
   font-size: 12.5px;
   color: #8a867c;
   padding: 8px 0;
+}
+
+.empty.error {
+  color: #c85f55;
 }
 
 /* 日 */
@@ -409,7 +557,7 @@ function gotoDay(key: string) {
   border: 1px solid #e3dac7;
   border-radius: 12px;
   background: #fff;
-  padding: 10px 12px 12px;
+  padding: 10px 12px 8px;
 }
 
 .week-head {
@@ -420,27 +568,35 @@ function gotoDay(key: string) {
 }
 
 .col-head {
-  font-size: 11px;
-  color: #8a867c;
-  text-align: center;
-  padding: 4px 0;
-  border-radius: 6px;
+  padding: 4px 6px 6px;
+  border-radius: 7px;
 }
 
 .col-head.today {
-  background: rgba(200, 95, 85, 0.1);
-  color: #c85f55;
-  font-weight: 600;
+  background: rgba(200, 95, 85, 0.09);
 }
 
-.num {
-  font-size: 12px;
+.ch-top {
+  font-size: 11px;
+  color: #8a867c;
+  white-space: nowrap;
+}
+
+.ch-top b {
+  font-size: 12.5px;
   color: #202a35;
   margin-left: 2px;
 }
 
-.col-head.today .num {
+.col-head.today .ch-top,
+.col-head.today .ch-top b {
   color: #c85f55;
+}
+
+.ch-meta {
+  font-size: 10.5px;
+  color: #a09a8e;
+  margin: 1px 0 4px;
 }
 
 .week-body {
@@ -482,8 +638,35 @@ function gotoDay(key: string) {
   position: absolute;
   left: 2px;
   right: 2px;
+  border-left: 3px solid;
   border-radius: 3px;
-  opacity: 0.85;
+  padding: 1px 4px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 9px;
+  line-height: 1.35;
+  color: #202a35;
+}
+
+.week-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 4px 2px;
+  border-top: 1px solid #f0e9dc;
+  margin-top: 6px;
+  font-size: 11px;
+  color: #78746b;
+}
+
+.foot-label {
+  color: #a09a8e;
+}
+
+.foot-stack {
+  flex: 1 1 auto;
+  max-width: 260px;
 }
 
 /* 月 */
@@ -508,7 +691,7 @@ function gotoDay(key: string) {
 
 .mcell {
   position: relative;
-  height: 78px;
+  height: 82px;
   border: 1px solid #eee6d8;
   border-radius: 9px;
   background: #fff;
@@ -516,14 +699,20 @@ function gotoDay(key: string) {
   font-family: inherit;
   padding: 0;
   overflow: hidden;
+  text-align: left;
+}
+
+.mcell:hover {
+  border-color: #d8cdb8;
 }
 
 .mcell.out {
-  opacity: 0.38;
+  opacity: 0.4;
 }
 
 .mcell.today {
   border-color: #c85f55;
+  box-shadow: inset 0 0 0 1px rgba(200, 95, 85, 0.2);
 }
 
 .mdate {
@@ -534,18 +723,18 @@ function gotoDay(key: string) {
   color: #202a35;
 }
 
-.heat {
-  position: absolute;
-  inset: 0;
-}
-
-.mmins {
+.mtotal {
   position: absolute;
   right: 7px;
-  bottom: 5px;
+  top: 5px;
   font-size: 10px;
-  color: #fff;
-  mix-blend-mode: normal;
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+  color: #a09a8e;
+}
+
+.mstack {
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  bottom: 6px;
 }
 </style>
