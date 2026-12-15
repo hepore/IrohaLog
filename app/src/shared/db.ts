@@ -242,6 +242,17 @@ export async function lastNoteOf(projectId: number): Promise<string | null> {
   return rows.length ? rows[0].note : null;
 }
 
+/** 每个项目最近一次被做的开始时间（ISO），没有做过的不出现在表里 */
+export async function lastDoneMap(): Promise<Record<number, string>> {
+  const db = await getDb();
+  const rows = await db.select<{ project_id: number; last: string }[]>(
+    "SELECT project_id, MAX(started_at) AS last FROM segment WHERE project_id IS NOT NULL GROUP BY project_id"
+  );
+  const out: Record<number, string> = {};
+  for (const r of rows) out[r.project_id] = r.last;
+  return out;
+}
+
 /* ---------- 日期 ---------- */
 
 export function ymd(d: Date): string {

@@ -7,13 +7,14 @@ import {
   dayKey,
   finishSegment,
   getAllState,
+  lastDoneMap,
   lastNoteOf,
   listProjects,
   setState,
   startSegment,
   type Project,
 } from "../shared/db";
-import { pickOffer, type Offer } from "../shared/offer";
+import { offerPool, pickOffer, reasonFor, type Offer } from "../shared/offer";
 
 /* ---------- 常量 ---------- */
 
@@ -180,7 +181,8 @@ async function openOffer() {
     return;
   }
   const today = dayKey(new Date());
-  const next = await pickOffer(projects, today, lastNoteOf);
+  const lastDone = await lastDoneMap();
+  const next = await pickOffer(projects, today, lastNoteOf, lastDone);
   if (!next) {
     say("今天够了。去看那部电影吧。", 8);
     return;
@@ -195,12 +197,19 @@ async function swapOffer() {
   swapUsed.value = true;
   const projects = await listProjects();
   if (!offer.value || projects.length < 2) return;
-  const idx = projects.findIndex((p) => p.id === offer.value!.project.id);
-  const other = projects[(idx + 1) % projects.length];
+
+  const today = dayKey(new Date());
+  const { pool, mainline, mainlineLeft } = await offerPool(projects, today);
+  const lastDone = await lastDoneMap();
+  const others = pool.filter((p) => p.id !== offer.value!.project.id);
+  const candidates = others.length ? others : projects.filter((p) => p.id !== offer.value!.project.id);
+  if (candidates.length === 0) return;
+  const other = candidates[Math.floor(Math.random() * candidates.length)];
+
   offer.value = {
     project: other,
     step: (await lastNoteOf(other.id)) ?? "先挑一处今天愿意动手的地方",
-    reason: "你把它放进了想做的事里",
+    reason: reasonFor(other, lastDone, mainline, mainlineLeft),
     estimate: other.default_min ?? 20,
   };
 }
@@ -213,10 +222,13 @@ async function showPicker() {
 const projects = ref<Project[]>([]);
 
 async function pick(p: Project) {
+  const today = dayKey(new Date());
+  const { mainline, mainlineLeft } = await offerPool(await listProjects(), today);
+  const lastDone = await lastDoneMap();
   offer.value = {
     project: p,
     step: (await lastNoteOf(p.id)) ?? "先挑一处今天愿意动手的地方",
-    reason: "你把它放进了想做的事里",
+    reason: reasonFor(p, lastDone, mainline, mainlineLeft),
     estimate: p.default_min ?? 20,
   };
   openCard("offer");
