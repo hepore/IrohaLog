@@ -19,7 +19,7 @@ import { offerPool, pickOffer, reasonFor, type Offer } from "../shared/offer";
 /* ---------- 常量 ---------- */
 
 const PET_W = 128;
-const PET_H = 156;
+const PET_H = 176;
 
 type Phase = "idle" | "running" | "paused";
 type CardKind = "offer" | "picker" | "control" | "note" | "bubble" | "stop";
@@ -41,7 +41,18 @@ const ambientLines = [
   "也行吧。反正你开心就好。",
 ];
 
-const postureLine = "47 分钟了。起来走两步吧，我懒得说你第二次。";
+function postureText(): string {
+  const min = Math.max(1, Math.round(postureIntervalMs / 60000));
+  return `${min} 分钟了。起来走两步吧，我懒得说你第二次。`;
+}
+
+function leftText(ms: number): string {
+  const s = Math.max(0, Math.ceil(ms / 1000));
+  if (s < 60) return `还有 ${s} 秒`;
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return r ? `还有 ${m} 分 ${r} 秒` : `还有 ${m} 分钟`;
+}
 
 /* ---------- 状态 ---------- */
 
@@ -58,6 +69,8 @@ const shaking = ref(false);
 const progress = ref(0);
 const stopped = ref(false);
 const stopProgress = ref(0);
+const idleLeft = ref("");
+const stopLeft = ref("");
 const warmth = ref(100);
 const fast = ref(false);
 const dormant = ref(false);
@@ -480,7 +493,7 @@ function firePosture() {
   progress.value = 1;
   shaking.value = true;
   window.setTimeout(() => (shaking.value = false), 700);
-  say(postureLine, 0);
+  say(postureText(), 0);
 }
 
 function tick() {
@@ -494,6 +507,7 @@ function tick() {
   if (phase.value === "running" && !stopped.value && stopIntervalMs > 0) {
     const left = stopAt - now;
     stopProgress.value = Math.max(0, Math.min(1, 1 - left / stopIntervalMs));
+    stopLeft.value = leftText(left);
     if (now >= stopAt) {
       fireStop();
       return;
@@ -515,9 +529,11 @@ function tick() {
       if (postureIntervalMs > 0 && postureRemainingMs === 0) {
         const left = nextPostureAt - now;
         progress.value = Math.max(0, Math.min(1, 1 - left / postureIntervalMs));
+        idleLeft.value = leftText(left);
       }
     } else {
       progress.value = 0;
+      idleLeft.value = "";
       if (now >= nextPostureAt) {
         nextPostureAt = now + postureDelayMs();
       }
@@ -662,20 +678,26 @@ onBeforeUnmount(() => {
           <span class="ptime">{{ clock }}</span>
           <span class="pname">{{ stopped ? "已暂停" : projectName }}</span>
         </div>
-        <div v-if="stopIntervalMs > 0" class="sbar">
+        <template v-if="stopIntervalMs > 0">
+          <div class="sbar">
+            <div
+              class="sbar-fill"
+              :class="{ near: stopProgress > 0.8, hold: stopped }"
+              :style="{ width: Math.round(stopProgress * 100) + '%' }"
+            />
+          </div>
+          <div class="left-text">{{ stopped ? "等你回来" : stopLeft }}</div>
+        </template>
+      </div>
+      <div v-else-if="!alerting && !dormant" class="idle-meter">
+        <div class="meter">
           <div
-            class="sbar-fill"
-            :class="{ near: stopProgress > 0.8, hold: stopped }"
-            :style="{ width: Math.round(stopProgress * 100) + '%' }"
+            class="meter-fill"
+            :class="{ near: progress > 0.8 }"
+            :style="{ width: Math.round(progress * 100) + '%' }"
           />
         </div>
-      </div>
-      <div v-else-if="!alerting && !dormant" class="meter">
-        <div
-          class="meter-fill"
-          :class="{ near: progress > 0.8 }"
-          :style="{ width: Math.round(progress * 100) + '%' }"
-        />
+        <div class="left-text">{{ idleLeft }}</div>
       </div>
     </div>
   </div>
@@ -844,8 +866,26 @@ onBeforeUnmount(() => {
 .pet-slot {
   position: relative;
   width: 128px;
-  height: 156px;
+  height: 176px;
   flex: 0 0 auto;
+}
+
+.left-text {
+  font-size: 9.5px;
+  line-height: 1;
+  color: #8a867c;
+  white-space: nowrap;
+}
+
+.idle-meter {
+  position: absolute;
+  left: 50%;
+  bottom: 3px;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
 }
 
 .breath {
@@ -1035,12 +1075,8 @@ onBeforeUnmount(() => {
 }
 
 .meter {
-  position: absolute;
-  left: 50%;
-  bottom: 7px;
   width: 100px;
   height: 3px;
-  transform: translateX(-50%);
   background: rgba(32, 42, 53, 0.14);
   border-radius: 2px;
   overflow: hidden;
