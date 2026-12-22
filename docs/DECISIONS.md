@@ -309,3 +309,4 @@ D29–D47 备注里引用的 `tech/*.md` 已合并进 `docs/SPEC.md`，对应章
 |---|---|---|---|
 | D76 | 拖拽改用**指针捕获** | `pointerdown` 时 `setPointerCapture`，移动 4px 后 `startDragging()`；监听 `pointermove/pointerup/pointercancel` | 她只有 128px 宽，原来靠 document 上的 `mousemove` 判断拖动，鼠标一移出窗口事件就断了，所以"有时候拖不动"。实测：拖出窗口也能拖动 |
 | D77 | 拖动后同步 `savedPos` | 监听 `win.onMoved`，展开时按卡片偏移反推收起位置 | 之前卡片开着拖动，关掉会弹回旧位置 |
+| D78 | 账本窗口建不出来 | 上轮为关闭后台节流给宠物窗加了 `additionalBrowserArgs`，但 WebView2 环境是**进程共用**的，第二个窗口用不同参数创建报 `0x8007139F`。改为进程级环境变量 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`；建窗失败写日志到 `%TEMP%\irohalog-open-error.txt` | 用户 2026-12-22 反馈"打开账本打不开"。实测恢复：账本窗 976×699 居中弹出，隐藏提醒仍正常 |

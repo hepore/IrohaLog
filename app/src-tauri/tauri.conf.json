@@ -25,8 +25,7 @@
         "skipTaskbar": true,
         "shadow": false,
         "focus": false,
-        "visible": true,
-        "additionalBrowserArgs": "--disable-background-timer-throttling --disable-backgrounding-occluded-windows --disable-renderer-backgrounding"
+        "visible": true
       }
     ],
     "security": {

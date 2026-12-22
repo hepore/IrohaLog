@@ -29,12 +29,17 @@ fn open_dashboard(app: &tauri::AppHandle) {
         return;
     }
 
-    let _ = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html#/main".into()))
+    let res = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html#/main".into()))
         .title("鲸账 · IrohaLog")
         .inner_size(960.0, 660.0)
         .min_inner_size(760.0, 520.0)
         .center()
         .build();
+
+    if let Err(e) = res {
+        let path = std::env::temp_dir().join("irohalog-open-error.txt");
+        let _ = std::fs::write(path, format!("{e:?}"));
+    }
 }
 
 fn toggle_pet(app: &tauri::AppHandle) {
@@ -51,6 +56,17 @@ fn toggle_pet(app: &tauri::AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // 进程级设置：禁用 WebView2 后台定时器节流（隐藏时也要按时提醒）。
+    // 注意：不能写在某个窗口的 additionalBrowserArgs 里——WebView2 环境是进程共用的，
+    // 参数不一致会导致后续新窗口创建失败（0x8007139F）。
+    #[cfg(windows)]
+    unsafe {
+        std::env::set_var(
+            "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+            "--disable-background-timer-throttling --disable-backgrounding-occluded-windows --disable-renderer-backgrounding",
+        );
+    }
+
     let mut builder = tauri::Builder::default();
 
     // 单实例必须最先注册：开机自启 + 手动点击不应该出现两只她
