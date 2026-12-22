@@ -300,3 +300,12 @@ D29–D47 备注里引用的 `tech/*.md` 已合并进 `docs/SPEC.md`，对应章
 | D73 | 全类型任务提醒 | 主 / 自由 / Maybe 都有定时提醒并停表；**间隔 = 该项目设定的"预计一段"（`default_min`）**，缺省退回节奏间隔 | 用户 2026-12-22 要求"每种任务都加上定时提醒，时长以设定这个任务时的时长为准"。此前只有主线有，且用的是节奏间隔 |
 | D74 | 关机留存 | 计时中每 5 秒把净时长 + 心跳时间写进 `segment`（新增 `heartbeat_at`）；下次启动把所有 `ended_at IS NULL` 的段用最后心跳收尾，并提示"上次那段记上了" | 用户反馈开着计时器关机不记录。实测：运行 12 秒强杀 → 库中保留 9172ms，重启后自动补上 ended_at |
 | D75 | 提醒音与隐藏 | 提醒触发时响提示音（`chime.wav` 嵌入 exe，Windows `PlaySoundW`，设置可关）；若她在托盘里会自动 `show()` 弹出；并禁用 WebView2 后台节流（`additionalBrowserArgs`） | 实测启动时隐藏（visible=False），15 秒提醒后自动显示（visible=True） |
+
+---
+
+## 二十一、第十五轮（拖拽修复）
+
+| # | 决定 | 结论 | 备注 |
+|---|---|---|---|
+| D76 | 拖拽改用**指针捕获** | `pointerdown` 时 `setPointerCapture`，移动 4px 后 `startDragging()`；监听 `pointermove/pointerup/pointercancel` | 她只有 128px 宽，原来靠 document 上的 `mousemove` 判断拖动，鼠标一移出窗口事件就断了，所以"有时候拖不动"。实测：拖出窗口也能拖动 |
+| D77 | 拖动后同步 `savedPos` | 监听 `win.onMoved`，展开时按卡片偏移反推收起位置 | 之前卡片开着拖动，关掉会弹回旧位置 |

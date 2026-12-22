@@ -257,26 +257,54 @@ let pressed = false;
 let dragging = false;
 let downX = 0;
 let downY = 0;
+let activePointer = -1;
+let captureEl: HTMLElement | null = null;
 
-function onDown(e: MouseEvent) {
+function onDown(e: PointerEvent) {
   if (e.button !== 0) return;
   pressed = true;
   dragging = false;
   downX = e.clientX;
   downY = e.clientY;
+  activePointer = e.pointerId;
+  captureEl = e.currentTarget as HTMLElement;
+  // 捕获指针：她只有 128px 宽，鼠标很快就会移出窗口，不捕获就收不到后续事件
+  try {
+    captureEl.setPointerCapture(e.pointerId);
+  } catch {
+    /* 忽略 */
+  }
 }
 
-function onMove(e: MouseEvent) {
+function onMove(e: PointerEvent) {
   if (!pressed || dragging) return;
   if (Math.abs(e.clientX - downX) < 4 && Math.abs(e.clientY - downY) < 4) return;
   dragging = true;
   pressed = false;
+  if (captureEl && activePointer !== -1) {
+    try {
+      captureEl.releasePointerCapture(activePointer);
+    } catch {
+      /* 忽略 */
+    }
+  }
+  captureEl = null;
+  activePointer = -1;
   void win.startDragging();
 }
 
 function onUp() {
   if (!pressed) return;
   pressed = false;
+  if (captureEl && activePointer !== -1) {
+    try {
+      captureEl.releasePointerCapture(activePointer);
+    } catch {
+      /* 忽略 */
+    }
+  }
+  captureEl = null;
+  activePointer = -1;
   if (dragging) {
     dragging = false;
     return;
@@ -567,6 +595,7 @@ function tick() {
 /* ---------- 生命周期 ---------- */
 
 let unlistenTray: (() => void) | undefined;
+let unlistenMove: (() => void) | undefined;
 let hbTimer: number | undefined;
 
 function currentActiveMs(): number {
@@ -628,9 +657,24 @@ onMounted(async () => {
     }
   });
 
-  document.addEventListener("mousemove", onMove);
-  document.addEventListener("mouseup", onUp);
+  document.addEventListener("pointermove", onMove);
+  document.addEventListener("pointerup", onUp);
+  document.addEventListener("pointercancel", onUp);
   window.addEventListener("beforeunload", onUnload);
+
+  // 拖拽后位置要更新 savedPos，否则卡片关掉会弹回旧位置
+  unlistenMove = await win.onMoved(({ payload }) => {
+    const x = payload.x / scale;
+    const y = payload.y / scale;
+    if (!expanded) {
+      savedPos = { x: Math.round(x), y: Math.round(y) };
+    } else {
+      savedPos = {
+        x: Math.round(x + geom.value.w),
+        y: Math.round(y + (geom.value.h - PET_H)),
+      };
+    }
+  });
 
   scheduleAmbient();
   schedulePosture();
@@ -639,13 +683,15 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
-  document.removeEventListener("mousemove", onMove);
-  document.removeEventListener("mouseup", onUp);
+  document.removeEventListener("pointermove", onMove);
+  document.removeEventListener("pointerup", onUp);
+  document.removeEventListener("pointercancel", onUp);
   window.removeEventListener("beforeunload", onUnload);
   if (heartbeat !== undefined) clearInterval(heartbeat);
   if (hbTimer !== undefined) clearInterval(hbTimer);
   if (bubbleTimer !== undefined) clearTimeout(bubbleTimer);
   if (unlistenTray) unlistenTray();
+  if (unlistenMove) unlistenMove();
   void flushHeartbeat();
 });
 </script>
@@ -713,7 +759,7 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <div class="pet-slot" @mousedown="onDown" @contextmenu.prevent="onRightClick">
+    <div class="pet-slot" @pointerdown="onDown" @contextmenu.prevent="onRightClick">
       <div class="breath" :class="{ active: phase !== 'idle' }">
         <div class="sway">
           <div class="bounce" :class="{ hit: bouncing, shake: shaking }">
