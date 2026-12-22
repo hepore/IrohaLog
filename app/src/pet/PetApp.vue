@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { LogicalPosition, LogicalSize } from "@tauri-apps/api/dpi";
 import { listen } from "@tauri-apps/api/event";
@@ -7,9 +8,11 @@ import {
   dayKey,
   finishSegment,
   getAllState,
+  heartbeatSegment,
   lastDoneMap,
   lastNoteOf,
   listProjects,
+  recoverDanglingSegments,
   setState,
   startSegment,
   type Project,
@@ -71,6 +74,7 @@ const stopped = ref(false);
 const stopProgress = ref(0);
 const idleLeft = ref("");
 const stopLeft = ref("");
+const stopMinutes = ref(0);
 const warmth = ref(100);
 const fast = ref(false);
 const dormant = ref(false);
@@ -342,14 +346,14 @@ async function acceptOffer() {
   stopped.value = false;
   stopProgress.value = 0;
 
-  // 主线按节奏间隔停表；自由 / Maybe 连续计时
-  if (offer.value.project.category === "mainline") {
-    stopIntervalMs = rhythmSeconds() * 1000;
-    stopAt = Date.now() + stopIntervalMs;
-  } else {
-    stopIntervalMs = 0;
-  }
-
+  // 每种任务都有提醒：间隔取"这个任务设定的时长"（default_min），没设就退回节奏间隔
+  const estMin =
+    offer.value.project.default_min && offer.value.project.default_min > 0
+      ? offer.value.project.default_min
+      : Math.round(rhythmSeconds() / 60);
+  stopIntervalMs = estMin * 60000;
+  stopMinutes.value = estMin;
+  stopAt = Date.now() + stopIntervalMs;
   pausePosture(); // 久坐时钟挂起，不归零
   closeCard();
   say("行，那你去吧。我在这儿。", 5);
@@ -387,6 +391,8 @@ function fireStop() {
   stopProgress.value = 1;
   pausedAt = Date.now();
   phase.value = "paused";
+  ensureVisible();
+  playChime();
   openCard("stop");
 }
 
@@ -491,9 +497,22 @@ function firePosture() {
   alerting.value = true;
   nextPostureAt = Number.MAX_SAFE_INTEGER;
   progress.value = 1;
+  ensureVisible();
+  playChime();
   shaking.value = true;
   window.setTimeout(() => (shaking.value = false), 700);
   say(postureText(), 0);
+}
+
+/** 提醒时如果她躲在托盘里，把她叫出来（不抢焦点） */
+function ensureVisible() {
+  void win.show().catch(() => {});
+}
+
+/** 提示音（默认开；设置里可关） */
+function playChime() {
+  if (state["sound_enabled"] === "0") return;
+  void invoke("play_chime").catch(() => {});
 }
 
 function tick() {
@@ -548,6 +567,26 @@ function tick() {
 /* ---------- 生命周期 ---------- */
 
 let unlistenTray: (() => void) | undefined;
+let hbTimer: number | undefined;
+
+function currentActiveMs(): number {
+  if (phase.value === "idle") return elapsedSec.value * 1000;
+  const end = phase.value === "running" ? Date.now() : pausedAt || Date.now();
+  return Math.max(0, end - sessionStart - pausedTotal);
+}
+
+async function flushHeartbeat() {
+  if (segmentId == null) return;
+  try {
+    await heartbeatSegment(segmentId, currentActiveMs());
+  } catch {
+    /* 忽略 */
+  }
+}
+
+function onUnload() {
+  void flushHeartbeat();
+}
 
 onMounted(async () => {
   try {
@@ -569,6 +608,18 @@ onMounted(async () => {
     say("数据库没起来：" + String((e as Error)?.message ?? e), 20);
   }
 
+  // 上次没正常结束的段（关机/断电/崩溃）在这里收尾，保留最后心跳记录的时间
+  try {
+    const recovered = await recoverDanglingSegments();
+    if (recovered.length > 0) {
+      const last = recovered[recovered.length - 1];
+      const mins = Math.max(1, Math.round((last.active_ms ?? 0) / 60000));
+      say(`上次那段记上了：${last.project} ${mins} 分钟`, 8);
+    }
+  } catch (e) {
+    console.error("收尾失败", e);
+  }
+
   unlistenTray = await listen<string>("tray", (event) => {
     if (event.payload === "fast") {
       fast.value = !fast.value;
@@ -579,18 +630,23 @@ onMounted(async () => {
 
   document.addEventListener("mousemove", onMove);
   document.addEventListener("mouseup", onUp);
+  window.addEventListener("beforeunload", onUnload);
 
   scheduleAmbient();
   schedulePosture();
   heartbeat = window.setInterval(tick, 1000);
+  hbTimer = window.setInterval(() => void flushHeartbeat(), 5000);
 });
 
 onBeforeUnmount(() => {
   document.removeEventListener("mousemove", onMove);
   document.removeEventListener("mouseup", onUp);
+  window.removeEventListener("beforeunload", onUnload);
   if (heartbeat !== undefined) clearInterval(heartbeat);
+  if (hbTimer !== undefined) clearInterval(hbTimer);
   if (bubbleTimer !== undefined) clearTimeout(bubbleTimer);
   if (unlistenTray) unlistenTray();
+  void flushHeartbeat();
 });
 </script>
 
@@ -633,7 +689,7 @@ onBeforeUnmount(() => {
         <template v-else-if="card === 'stop'">
           <div class="title">{{ projectName }} · 停在这儿了</div>
           <div class="step">
-            已经 {{ clock }}，起来走两步。表停着不走，你回来说一声再继续。
+            你给它的 {{ stopMinutes }} 分钟到了（已记 {{ clock }}）。起来走两步，回来说一声再继续。
           </div>
           <div class="row">
             <button class="btn primary" @click="resumeStop">继续</button>

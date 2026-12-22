@@ -6,6 +6,7 @@ const rhythm = ref(40);
 const clinginess = ref("normal");
 const dayEnd = ref("23:30");
 const postureOn = ref(true);
+const soundOn = ref(true);
 const saved = ref(false);
 const dbPath = "%APPDATA%\\com.irohalog.app\\irohalog.db";
 
@@ -14,6 +15,7 @@ onMounted(async () => {
   clinginess.value = (await getState("clinginess")) ?? "normal";
   dayEnd.value = (await getState("day_end_time")) ?? "23:30";
   postureOn.value = ((await getState("posture_enabled")) ?? "1") === "1";
+  soundOn.value = ((await getState("sound_enabled")) ?? "1") === "1";
 });
 
 async function save() {
@@ -21,6 +23,7 @@ async function save() {
   await setState("clinginess", clinginess.value);
   await setState("day_end_time", dayEnd.value);
   await setState("posture_enabled", postureOn.value ? "1" : "0");
+  await setState("sound_enabled", soundOn.value ? "1" : "0");
   saved.value = true;
   setTimeout(() => (saved.value = false), 1600);
 }
@@ -31,7 +34,8 @@ async function save() {
     <section class="card">
       <h3>节奏间隔</h3>
       <p class="hint">
-        久坐提醒与主线停表共用的节拍。它服务于身体，不是工作冲刺——所以到点说的是"起来走两步"，不是"休息五分钟"。
+        久坐提醒的节拍（任务里的提醒用每个任务自己设定的"预计一段"时长，不跟这个走）。
+        它服务于身体，不是工作冲刺——所以到点说的是"起来走两步"，不是"休息五分钟"。
       </p>
       <div class="seg">
         <button v-for="v in [30, 40, 50, 60]" :key="v" :class="{ on: rhythm === v }" @click="rhythm = v">
@@ -55,11 +59,20 @@ async function save() {
         </div>
         <span class="note">每 {{ rhythm }} 分钟，按住姿势直到你点她</span>
       </div>
+
+      <div class="line">
+        <span class="label">提示音</span>
+        <div class="seg small">
+          <button :class="{ on: soundOn }" @click="soundOn = true">开</button>
+          <button :class="{ on: !soundOn }" @click="soundOn = false">关</button>
+        </div>
+        <span class="note">久坐 / 任务提醒时响一声</span>
+      </div>
     </section>
 
     <section class="card">
       <h3>粘人度</h3>
-      <p class="hint">她有多想跟你说话，以及多久不理她就会睡过去。久坐和喝水不受影响。</p>
+      <p class="hint">她有多想跟你说话，以及多久不理她就会睡过去。久坐和任务提醒不受影响。</p>
       <div class="seg">
         <button :class="{ on: clinginess === 'cold' }" @click="clinginess = 'cold'">冷淡 · 4 天</button>
         <button :class="{ on: clinginess === 'normal' }" @click="clinginess = 'normal'">正常 · 10 天</button>

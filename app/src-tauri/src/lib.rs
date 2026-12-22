@@ -2,6 +2,24 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
+static CHIME: &[u8] = include_bytes!("../chime.wav");
+
+#[cfg(windows)]
+#[link(name = "winmm")]
+unsafe extern "system" {
+    fn PlaySoundW(sound: *const u16, hmod: *mut std::ffi::c_void, flags: u32) -> i32;
+}
+
+/// 播放提示音（嵌在 exe 里，不依赖外部文件）
+#[tauri::command]
+fn play_chime() {
+    #[cfg(windows)]
+    unsafe {
+        // SND_ASYNC | SND_NODEFAULT | SND_MEMORY
+        PlaySoundW(CHIME.as_ptr() as *const u16, std::ptr::null_mut(), 0x0001 | 0x0002 | 0x0004);
+    }
+}
+
 /// 打开账本主窗口：已存在就显示并聚焦，否则新建
 fn open_dashboard(app: &tauri::AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
@@ -79,9 +97,16 @@ pub fn run() {
             if std::env::var("IROHALOG_OPEN_DASHBOARD").ok().as_deref() == Some("1") {
                 open_dashboard(app.handle());
             }
+            // 开发辅助：设 IROHALOG_HIDE_PET=1 启动即隐藏她，用来验证"隐藏时仍会提醒"
+            if std::env::var("IROHALOG_HIDE_PET").ok().as_deref() == Some("1") {
+                if let Some(p) = app.get_webview_window("pet") {
+                    let _ = p.hide();
+                }
+            }
 
             Ok(())
         })
+        .invoke_handler(tauri::generate_handler![play_chime])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

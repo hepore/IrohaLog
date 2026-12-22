@@ -26,6 +26,7 @@ export interface Segment {
   active_ms: number;
   note: string | null;
   kind: string;
+  heartbeat_at?: string | null;
 }
 
 let dbPromise: Promise<Database> | null = null;
@@ -84,6 +85,11 @@ async function init(): Promise<Database> {
   const pcols = await db.select<{ name: string }[]>("PRAGMA table_info(project)");
   if (!pcols.some((c) => c.name === "completed_at")) {
     await db.execute("ALTER TABLE project ADD COLUMN completed_at TEXT");
+  }
+
+  // 老库升级：心跳时间（断电/强制关机后用来收尾）
+  if (!cols.some((c) => c.name === "heartbeat_at")) {
+    await db.execute("ALTER TABLE segment ADD COLUMN heartbeat_at TEXT");
   }
 
   return db;
@@ -208,21 +214,41 @@ export async function startSegment(project: Project): Promise<number> {
   const db = await getDb();
   const now = new Date();
   const res = await db.execute(
-    `INSERT INTO segment (day_key, project_id, project, started_at, active_ms, kind, source)
-     VALUES ($1, $2, $3, $4, 0, $5, 'timer')`,
-    [dayKey(now), project.id, project.name, now.toISOString(), project.category]
+    `INSERT INTO segment (day_key, project_id, project, started_at, active_ms, kind, source, heartbeat_at)
+     VALUES ($1, $2, $3, $4, 0, $5, 'timer', $6)`,
+    [dayKey(now), project.id, project.name, now.toISOString(), project.category, now.toISOString()]
   );
   return Number(res.lastInsertId);
 }
 
-export async function finishSegment(id: number, activeMs: number, note: string): Promise<void> {
+/** 计时中心跳：把当前净时长和心跳时间写进库，断电/强制关机也不丢 */
+export async function heartbeatSegment(id: number, activeMs: number): Promise<void> {
   const db = await getDb();
-  await db.execute("UPDATE segment SET ended_at = $1, active_ms = $2, note = $3 WHERE id = $4", [
-    new Date().toISOString(),
+  await db.execute("UPDATE segment SET active_ms = $1, heartbeat_at = $2 WHERE id = $3", [
     activeMs,
-    note,
+    new Date().toISOString(),
     id,
   ]);
+}
+
+export async function finishSegment(id: number, activeMs: number, note: string): Promise<void> {
+  const db = await getDb();
+  const now = new Date().toISOString();
+  await db.execute(
+    "UPDATE segment SET ended_at = $1, active_ms = $2, note = $3, heartbeat_at = $1 WHERE id = $4",
+    [now, activeMs, note, id]
+  );
+}
+
+/** 启动时收尾：上次没正常结束的段，用最后的心跳时间作为结束时间，保留已记录的净时长 */
+export async function recoverDanglingSegments(): Promise<Segment[]> {
+  const db = await getDb();
+  const rows = await db.select<Segment[]>("SELECT * FROM segment WHERE ended_at IS NULL");
+  for (const r of rows) {
+    const end = r.heartbeat_at ?? r.started_at;
+    await db.execute("UPDATE segment SET ended_at = $1 WHERE id = $2", [end, r.id]);
+  }
+  return rows;
 }
 
 export async function segmentsBetween(fromDay: string, toDay: string): Promise<Segment[]> {
