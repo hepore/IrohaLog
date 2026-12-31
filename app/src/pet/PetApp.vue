@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
-import { getCurrentWindow } from "@tauri-apps/api/window";
-import { LogicalPosition, LogicalSize } from "@tauri-apps/api/dpi";
+import { availableMonitors, getCurrentWindow, primaryMonitor } from "@tauri-apps/api/window";
+import { LogicalSize, PhysicalPosition } from "@tauri-apps/api/dpi";
 import { listen } from "@tauri-apps/api/event";
 import {
   dayKey,
@@ -117,9 +117,18 @@ const durationText = computed(() => fmtDuration(elapsedSec.value));
 
 /* ---------- 窗口几何 ---------- */
 
-async function logicalPos() {
+// savedPos 是「收起状态窗口左上角」的物理像素坐标，只有用户拖动才会改写
+async function physicalPos() {
   const p = await win.outerPosition();
-  return { x: p.x / scale, y: p.y / scale };
+  return { x: p.x, y: p.y };
+}
+
+async function refreshScale() {
+  try {
+    scale = await win.scaleFactor();
+  } catch {
+    /* 忽略 */
+  }
 }
 
 function enqueue(fn: () => Promise<void>) {
@@ -128,11 +137,12 @@ function enqueue(fn: () => Promise<void>) {
 
 function setGeoNow(): Promise<void> {
   return (async () => {
+    await refreshScale();
     await win.setSize(new LogicalSize(PET_W + geom.value.w, geom.value.h));
     await win.setPosition(
-      new LogicalPosition(
-        Math.max(0, savedPos.x - geom.value.w),
-        Math.max(0, savedPos.y - (geom.value.h - PET_H))
+      new PhysicalPosition(
+        Math.round(savedPos.x - geom.value.w * scale),
+        Math.round(savedPos.y - (geom.value.h - PET_H) * scale)
       )
     );
   })();
@@ -143,7 +153,8 @@ function applyGeometry(kind: CardKind) {
   if (!expanded) {
     expanded = true;
     enqueue(async () => {
-      savedPos = await logicalPos();
+      await refreshScale();
+      savedPos = await physicalPos();
       await setGeoNow();
     });
   } else {
@@ -155,9 +166,96 @@ function collapse() {
   if (!expanded) return;
   expanded = false;
   enqueue(async () => {
+    await refreshScale();
     await win.setSize(new LogicalSize(PET_W, PET_H));
-    await win.setPosition(new LogicalPosition(savedPos.x, savedPos.y));
+    await win.setPosition(new PhysicalPosition(Math.round(savedPos.x), Math.round(savedPos.y)));
   });
+}
+
+/** 记住位置：只在用户拖动结束后调用 */
+async function persistPos() {
+  await refreshScale();
+  const p = await physicalPos();
+  if (expanded) {
+    savedPos = {
+      x: Math.round(p.x + geom.value.w * scale),
+      y: Math.round(p.y + (geom.value.h - PET_H) * scale),
+    };
+  } else {
+    savedPos = { x: Math.round(p.x), y: Math.round(p.y) };
+  }
+  await setState("pet_pos_x", String(savedPos.x));
+  await setState("pet_pos_y", String(savedPos.y));
+}
+
+function intersectsMonitor(
+  mon: { position: { x: number; y: number }; size: { width: number; height: number } },
+  pos: { x: number; y: number }
+): boolean {
+  const w = PET_W * scale;
+  const h = PET_H * scale;
+  return (
+    pos.x < mon.position.x + mon.size.width &&
+    pos.x + w > mon.position.x &&
+    pos.y < mon.position.y + mon.size.height &&
+    pos.y + h > mon.position.y
+  );
+}
+
+/** 启动时回到上次的位置；没记录、或记录的位置已经不在任何显示器里，才兜底到右下角 */
+async function placeInitial() {
+  await refreshScale();
+
+  let pos: { x: number; y: number } | null = null;
+  const rx = state["pet_pos_x"];
+  const ry = state["pet_pos_y"];
+  if (rx !== undefined && ry !== undefined) {
+    const nx = Number(rx);
+    const ny = Number(ry);
+    if (Number.isFinite(nx) && Number.isFinite(ny)) pos = { x: nx, y: ny };
+  }
+
+  let monitors: Awaited<ReturnType<typeof availableMonitors>> = [];
+  try {
+    monitors = await availableMonitors();
+  } catch {
+    monitors = [];
+  }
+
+  if (pos && monitors.length > 0 && !monitors.some((m) => intersectsMonitor(m, pos!))) {
+    pos = null; // 显示器拔掉/分辨率变了，记录的位置已经看不见
+  }
+
+  if (!pos) {
+    let mon = null;
+    try {
+      mon = await primaryMonitor();
+    } catch {
+      mon = null;
+    }
+    if (!mon) mon = monitors[0] ?? null;
+    if (mon) {
+      pos = {
+        x: Math.round(mon.position.x + mon.size.width - (PET_W + 24) * scale),
+        y: Math.round(mon.position.y + mon.size.height - (PET_H + 8) * scale),
+      };
+    } else {
+      pos = {
+        x: Math.round((window.screen.availWidth - PET_W - 24) * scale),
+        y: Math.round((window.screen.availHeight - PET_H - 8) * scale),
+      };
+    }
+  }
+
+  savedPos = { x: Math.round(pos.x), y: Math.round(pos.y) };
+  await win.setPosition(new PhysicalPosition(savedPos.x, savedPos.y));
+  // 兜底到新位置时也存一下，避免一直反复兜底
+  try {
+    await setState("pet_pos_x", String(savedPos.x));
+    await setState("pet_pos_y", String(savedPos.y));
+  } catch {
+    /* 忽略 */
+  }
 }
 
 /* ---------- 卡片 ---------- */
@@ -290,7 +388,54 @@ function onMove(e: PointerEvent) {
   }
   captureEl = null;
   activePointer = -1;
-  void win.startDragging();
+  void beginDrag();
+}
+
+let dragPoll: number | undefined;
+
+/**
+ * startDragging 发出去就立刻返回，不等拖动结束。
+ * 所以用轮询看窗口什么时候停下来，再存位置。
+ */
+async function beginDrag() {
+  try {
+    await win.startDragging();
+  } catch {
+    /* 忽略 */
+  }
+  if (dragPoll !== undefined) window.clearInterval(dragPoll);
+  let first = true;
+  let lastX = 0;
+  let lastY = 0;
+  let stable = 0;
+  let sawMove = false;
+  dragPoll = window.setInterval(async () => {
+    try {
+      const p = await win.outerPosition();
+      if (first) {
+        first = false;
+        lastX = p.x;
+        lastY = p.y;
+        return;
+      }
+      if (p.x !== lastX || p.y !== lastY) {
+        lastX = p.x;
+        lastY = p.y;
+        sawMove = true;
+        stable = 0;
+        return;
+      }
+      stable++;
+      // 动过就一直等到它停稳；没动过最多等 2.5 秒就收工
+      if ((sawMove && stable >= 2) || (!sawMove && stable >= 10)) {
+        window.clearInterval(dragPoll);
+        dragPoll = undefined;
+        await persistPos();
+      }
+    } catch {
+      /* 忽略 */
+    }
+  }, 250);
 }
 
 function onUp() {
@@ -596,6 +741,7 @@ function tick() {
 
 let unlistenTray: (() => void) | undefined;
 let unlistenMove: (() => void) | undefined;
+let unlistenScale: (() => void) | undefined;
 let hbTimer: number | undefined;
 
 function currentActiveMs(): number {
@@ -618,15 +764,7 @@ function onUnload() {
 }
 
 onMounted(async () => {
-  try {
-    scale = await win.scaleFactor();
-    const x = Math.round(window.screen.availWidth - PET_W - 24);
-    const y = Math.round(window.screen.availHeight - PET_H - 8);
-    savedPos = { x, y };
-    await win.setPosition(new LogicalPosition(x, y));
-  } catch {
-    /* 忽略 */
-  }
+  await refreshScale();
 
   try {
     state = await getAllState();
@@ -635,6 +773,13 @@ onMounted(async () => {
   } catch (e) {
     console.error("读取状态失败", e);
     say("数据库没起来：" + String((e as Error)?.message ?? e), 20);
+  }
+
+  // 回到上次的位置（只有用户拖动过才会变）
+  try {
+    await placeInitial();
+  } catch {
+    /* 忽略 */
   }
 
   // 上次没正常结束的段（关机/断电/崩溃）在这里收尾，保留最后心跳记录的时间
@@ -662,18 +807,21 @@ onMounted(async () => {
   document.addEventListener("pointercancel", onUp);
   window.addEventListener("beforeunload", onUnload);
 
-  // 拖拽后位置要更新 savedPos，否则卡片关掉会弹回旧位置
+  // 拖拽后位置要更新 savedPos（物理像素），否则卡片关掉会弹回旧位置
   unlistenMove = await win.onMoved(({ payload }) => {
-    const x = payload.x / scale;
-    const y = payload.y / scale;
     if (!expanded) {
-      savedPos = { x: Math.round(x), y: Math.round(y) };
+      savedPos = { x: Math.round(payload.x), y: Math.round(payload.y) };
     } else {
       savedPos = {
-        x: Math.round(x + geom.value.w),
-        y: Math.round(y + (geom.value.h - PET_H)),
+        x: Math.round(payload.x + geom.value.w * scale),
+        y: Math.round(payload.y + (geom.value.h - PET_H) * scale),
       };
     }
+  });
+
+  // 跨显示器 DPI 变化时刷新缩放因子，不主动移动窗口
+  unlistenScale = await win.onScaleChanged(({ payload }) => {
+    scale = payload.scaleFactor;
   });
 
   scheduleAmbient();
@@ -689,9 +837,11 @@ onBeforeUnmount(() => {
   window.removeEventListener("beforeunload", onUnload);
   if (heartbeat !== undefined) clearInterval(heartbeat);
   if (hbTimer !== undefined) clearInterval(hbTimer);
+  if (dragPoll !== undefined) clearInterval(dragPoll);
   if (bubbleTimer !== undefined) clearTimeout(bubbleTimer);
   if (unlistenTray) unlistenTray();
   if (unlistenMove) unlistenMove();
+  if (unlistenScale) unlistenScale();
   void flushHeartbeat();
 });
 </script>

@@ -310,3 +310,13 @@ D29–D47 备注里引用的 `tech/*.md` 已合并进 `docs/SPEC.md`，对应章
 | D76 | 拖拽改用**指针捕获** | `pointerdown` 时 `setPointerCapture`，移动 4px 后 `startDragging()`；监听 `pointermove/pointerup/pointercancel` | 她只有 128px 宽，原来靠 document 上的 `mousemove` 判断拖动，鼠标一移出窗口事件就断了，所以"有时候拖不动"。实测：拖出窗口也能拖动 |
 | D77 | 拖动后同步 `savedPos` | 监听 `win.onMoved`，展开时按卡片偏移反推收起位置 | 之前卡片开着拖动，关掉会弹回旧位置 |
 | D78 | 账本窗口建不出来 | 上轮为关闭后台节流给宠物窗加了 `additionalBrowserArgs`，但 WebView2 环境是**进程共用**的，第二个窗口用不同参数创建报 `0x8007139F`。改为进程级环境变量 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`；建窗失败写日志到 `%TEMP%\irohalog-open-error.txt` | 用户 2026-12-22 反馈"打开账本打不开"。实测恢复：账本窗 976×699 居中弹出，隐藏提醒仍正常 |
+
+---
+
+## 二十二、第十六轮（窗口位置保持）
+
+| # | 决定 | 结论 | 备注 |
+|---|---|---|---|
+| D79 | 位置持久化 | 记物理像素坐标到 `app_state.pet_pos_x/pet_pos_y`，**只在用户拖动结束后写入**；下次启动直接回到原位，不再每次重置 | 旧逻辑每次启动都把窗口放到主屏右下角——双屏时那里正好是整块桌面的中央，用户感觉"换显示器后跳到中间" |
+| D80 | 坐标改用物理像素 | 内部 `savedPos`、展开/收起定位全部改物理像素；每次几何操作刷新 `scaleFactor`，并监听 `onScaleChanged` 只更新缩放因子、不移动窗口 | 之前用逻辑坐标 + 启动时缓存的 scale，跨 DPI 显示器后卡片展开会把窗口算到别处 |
+| D81 | 失效兜底 | 启动时用 `availableMonitors()` 校验记录的坐标还在不在屏幕上；不在（显示器被拔/分辨率变小）就回到主屏右下角并写回记录 | 永远不把窗口留在看不见的地方 |
