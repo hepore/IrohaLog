@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { availableMonitors, getCurrentWindow, primaryMonitor } from "@tauri-apps/api/window";
-import { LogicalSize, PhysicalPosition } from "@tauri-apps/api/dpi";
+import { PhysicalPosition } from "@tauri-apps/api/dpi";
 import { listen } from "@tauri-apps/api/event";
 import {
   dayKey,
@@ -135,16 +135,31 @@ function enqueue(fn: () => Promise<void>) {
   winQueue = winQueue.then(fn).catch(() => {});
 }
 
+/** 窗口外框比内容多出的边（Windows 会给窗口加不可见边框），保持内容尺寸不变 */
+async function chromeDelta() {
+  try {
+    const outer = await win.outerSize();
+    const dpr = window.devicePixelRatio || scale || 1;
+    return {
+      w: Math.max(0, outer.width - Math.round(window.innerWidth * dpr)),
+      h: Math.max(0, outer.height - Math.round(window.innerHeight * dpr)),
+    };
+  } catch {
+    return { w: 0, h: 0 };
+  }
+}
+
 function setGeoNow(): Promise<void> {
   return (async () => {
     await refreshScale();
-    await win.setSize(new LogicalSize(PET_W + geom.value.w, geom.value.h));
-    await win.setPosition(
-      new PhysicalPosition(
-        Math.round(savedPos.x - geom.value.w * scale),
-        Math.round(savedPos.y - (geom.value.h - PET_H) * scale)
-      )
-    );
+    const d = await chromeDelta();
+    // 原子调用 SetWindowPos：不会出现"先变大、还没挪位"的中间帧
+    await invoke("set_pet_geometry", {
+      x: Math.round(savedPos.x - geom.value.w * scale),
+      y: Math.round(savedPos.y - (geom.value.h - PET_H) * scale),
+      w: Math.round((PET_W + geom.value.w) * scale + d.w),
+      h: Math.round(geom.value.h * scale + d.h),
+    });
   })();
 }
 
@@ -167,8 +182,13 @@ function collapse() {
   expanded = false;
   enqueue(async () => {
     await refreshScale();
-    await win.setSize(new LogicalSize(PET_W, PET_H));
-    await win.setPosition(new PhysicalPosition(Math.round(savedPos.x), Math.round(savedPos.y)));
+    const d = await chromeDelta();
+    await invoke("set_pet_geometry", {
+      x: Math.round(savedPos.x),
+      y: Math.round(savedPos.y),
+      w: Math.round(PET_W * scale + d.w),
+      h: Math.round(PET_H * scale + d.h),
+    });
   });
 }
 
@@ -1304,11 +1324,11 @@ onBeforeUnmount(() => {
 }
 
 .sbar-fill.near {
-  background: #c85f55;
+  background: #ff6b6b;
 }
 
 .sbar-fill.hold {
-  background: #c85f55;
+  background: #ff6b6b;
   opacity: 0.75;
 }
 
@@ -1316,7 +1336,7 @@ onBeforeUnmount(() => {
   width: 5px;
   height: 5px;
   border-radius: 3px;
-  background: #c85f55;
+  background: #ff6b6b;
   flex: 0 0 auto;
   animation: blink 0.9s ease-in-out infinite;
 }
@@ -1342,7 +1362,7 @@ onBeforeUnmount(() => {
 }
 
 .meter-fill.near {
-  background: #c85f55;
+  background: #ff6b6b;
 }
 
 @keyframes blink {

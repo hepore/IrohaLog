@@ -27,6 +27,14 @@ const totalMinutes = ref<Record<number, number>>({});
 const loading = ref(true);
 
 const editingId = ref<number | null>(null);
+const edit = ref({
+  category: "free" as Category,
+  name: "",
+  color: PALETTE[0],
+  weekly_floor: null as number | null,
+  total_hours: null as number | null,
+  default_min: 20 as number | null,
+});
 const form = ref({
   category: "free" as Category,
   name: "",
@@ -90,7 +98,7 @@ function completedOn(p: Project): string {
 
 function startEdit(p: Project) {
   editingId.value = p.id;
-  form.value = {
+  edit.value = {
     category: p.category,
     name: p.name,
     color: p.color,
@@ -98,7 +106,38 @@ function startEdit(p: Project) {
     total_hours: p.total_hours,
     default_min: p.default_min,
   };
-  window.scrollTo({ top: 0, behavior: "smooth" });
+}
+
+function cancelEdit() {
+  editingId.value = null;
+}
+
+async function saveEdit(p: Project) {
+  const name = edit.value.name.trim();
+  if (!name) return;
+
+  if (edit.value.category === "mainline" && p.category !== "mainline") {
+    if ((await countActiveMainline()) >= 2) {
+      showToast("主线最多两件。先完结一件，或者把它放进自由。");
+      return;
+    }
+  }
+
+  try {
+    await updateProject({
+      ...p,
+      category: edit.value.category,
+      name,
+      color: edit.value.color,
+      weekly_floor: edit.value.category === "mainline" ? edit.value.weekly_floor : null,
+      total_hours: edit.value.category === "mainline" ? edit.value.total_hours : null,
+      default_min: edit.value.default_min,
+    });
+    editingId.value = null;
+    await reload();
+  } catch (e) {
+    showToast("保存失败：" + String((e as Error)?.message ?? e));
+  }
 }
 
 function nextColor(): string {
@@ -107,7 +146,6 @@ function nextColor(): string {
 }
 
 function resetForm() {
-  editingId.value = null;
   form.value = {
     category: "free",
     name: "",
@@ -122,35 +160,19 @@ async function submit() {
   const name = form.value.name.trim();
   if (!name) return;
 
-  const adding = editingId.value == null;
-  if (adding && form.value.category === "mainline" && (await countActiveMainline()) >= 2) {
+  if (form.value.category === "mainline" && (await countActiveMainline()) >= 2) {
     showToast("主线最多两件。先完结一件，或者把它放进自由。");
     return;
   }
 
-  if (!adding) {
-    const existing = projects.value.find((p) => p.id === editingId.value);
-    if (existing) {
-      await updateProject({
-        ...existing,
-        category: form.value.category,
-        name,
-        color: form.value.color,
-        weekly_floor: form.value.category === "mainline" ? form.value.weekly_floor : null,
-        total_hours: form.value.category === "mainline" ? form.value.total_hours : null,
-        default_min: form.value.default_min,
-      });
-    }
-  } else {
-    await createProject({
-      category: form.value.category,
-      name,
-      color: form.value.color,
-      weekly_floor: form.value.category === "mainline" ? form.value.weekly_floor : null,
-      total_hours: form.value.category === "mainline" ? form.value.total_hours : null,
-      default_min: form.value.default_min,
-    });
-  }
+  await createProject({
+    category: form.value.category,
+    name,
+    color: form.value.color,
+    weekly_floor: form.value.category === "mainline" ? form.value.weekly_floor : null,
+    total_hours: form.value.category === "mainline" ? form.value.total_hours : null,
+    default_min: form.value.default_min,
+  });
   resetForm();
   await reload();
 }
@@ -207,9 +229,7 @@ onMounted(async () => {
 <template>
   <div class="wrap">
     <section class="editor">
-      <div class="editor-title">
-        {{ editingId ? "编辑" : "写下一件想做的事" }}
-      </div>
+      <div class="editor-title">写下一件想做的事</div>
       <div class="editor-row">
         <div class="seg">
           <button
@@ -227,10 +247,7 @@ onMounted(async () => {
           placeholder="比如：把台灯画完"
           @keyup.enter="submit"
         />
-        <button class="primary" :disabled="!form.name.trim()" @click="submit">
-          {{ editingId ? "保存" : "加进库里" }}
-        </button>
-        <button v-if="editingId" class="ghost" @click="resetForm">取消</button>
+        <button class="primary" :disabled="!form.name.trim()" @click="submit">加进库里</button>
       </div>
       <div class="editor-row second">
         <label v-if="form.category === 'mainline'" class="field">
@@ -280,16 +297,58 @@ onMounted(async () => {
 
         <div v-if="byCategory(g.key).length === 0" class="group-empty">还没有</div>
 
-        <div v-for="p in byCategory(g.key)" :key="p.id" class="row">
-          <span class="dot" :style="{ background: p.color }" />
-          <span class="name">{{ p.name }}</span>
-          <span v-if="p.category === 'mainline' && p.weekly_floor" class="stat">
-            本周 {{ fmtMin(weekMinutes[p.id] ?? 0) }} / {{ p.weekly_floor }} 小时
-          </span>
-          <span v-else class="stat">累计 {{ fmtMin(totalMinutes[p.id] ?? 0) }}</span>
-          <button class="act" @click="startEdit(p)">编辑</button>
-          <button class="act" @click="finish(p)">完成</button>
-          <button class="act danger" @click="remove(p)">移出</button>
+        <div v-for="p in byCategory(g.key)" :key="p.id" class="row-wrap">
+          <div v-if="editingId === p.id" class="row edit-row">
+            <input v-model="edit.name" class="text" placeholder="名字" @keyup.enter="saveEdit(p)" />
+            <div class="seg small">
+              <button
+                v-for="g2 in groups"
+                :key="g2.key"
+                :class="{ on: edit.category === g2.key }"
+                @click="edit.category = g2.key"
+              >
+                {{ g2.title }}
+              </button>
+            </div>
+            <label v-if="edit.category === 'mainline'" class="field">
+              每周底线
+              <input v-model.number="edit.weekly_floor" type="number" min="0" step="0.5" />
+              小时
+            </label>
+            <label v-if="edit.category === 'mainline'" class="field">
+              总目标
+              <input v-model.number="edit.total_hours" type="number" min="0" step="1" />
+              小时
+            </label>
+            <label class="field">
+              预计一段
+              <input v-model.number="edit.default_min" type="number" min="5" step="5" />
+              分钟
+            </label>
+            <div class="colors">
+              <button
+                v-for="c in PALETTE"
+                :key="c"
+                class="swatch"
+                :class="{ on: edit.color === c }"
+                :style="{ background: c }"
+                @click="edit.color = c"
+              />
+            </div>
+            <button class="primary" @click="saveEdit(p)">保存</button>
+            <button class="ghost" @click="cancelEdit">取消</button>
+          </div>
+          <div v-else class="row">
+            <span class="dot" :style="{ background: p.color }" />
+            <span class="name">{{ p.name }}</span>
+            <span v-if="p.category === 'mainline' && p.weekly_floor" class="stat">
+              本周 {{ fmtMin(weekMinutes[p.id] ?? 0) }} / {{ p.weekly_floor }} 小时
+            </span>
+            <span v-else class="stat">累计 {{ fmtMin(totalMinutes[p.id] ?? 0) }}</span>
+            <button class="act" @click="startEdit(p)">编辑</button>
+            <button class="act" @click="finish(p)">完成</button>
+            <button class="act danger" @click="remove(p)">移出</button>
+          </div>
         </div>
       </section>
 
@@ -511,6 +570,33 @@ onMounted(async () => {
   margin-bottom: 6px;
 }
 
+.row.edit-row {
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 12px;
+  background: #fffdf8;
+  border-color: rgba(255, 107, 107, 0.35);
+  box-shadow: 0 3px 12px rgba(255, 107, 107, 0.1);
+}
+
+.edit-row .text {
+  flex: 1 1 180px;
+  min-width: 150px;
+}
+
+.edit-row .field input {
+  width: 58px;
+}
+
+.edit-row .colors {
+  margin-left: auto;
+}
+
+.seg.small button {
+  padding: 4px 9px;
+  font-size: 11.5px;
+}
+
 .dot {
   width: 8px;
   height: 8px;
@@ -555,8 +641,8 @@ onMounted(async () => {
 }
 
 .act.danger:hover {
-  color: #c85f55;
-  border-color: rgba(200, 95, 85, 0.45);
+  color: #ff6b6b;
+  border-color: rgba(255, 107, 107, 0.45);
 }
 
 .link:hover {
@@ -564,7 +650,7 @@ onMounted(async () => {
 }
 
 .link.danger:hover {
-  color: #c85f55;
+  color: #ff6b6b;
 }
 
 .empty {

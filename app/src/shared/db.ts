@@ -43,7 +43,7 @@ async function init(): Promise<Database> {
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     category TEXT NOT NULL,
     name TEXT NOT NULL,
-    color TEXT NOT NULL DEFAULT '#C85F55',
+    color TEXT NOT NULL DEFAULT '#FF6B6B',
     priority INTEGER NOT NULL DEFAULT 0,
     total_hours REAL,
     weekly_floor REAL,
@@ -92,12 +92,26 @@ async function init(): Promise<Database> {
     await db.execute("ALTER TABLE segment ADD COLUMN heartbeat_at TEXT");
   }
 
+  // 一次性把旧默认调色板里的项目换成新亮色调色板（自定义颜色不动）
+  const migrated = await db.select<{ value: string }[]>(
+    "SELECT value FROM app_state WHERE key = 'palette_v2'"
+  );
+  if (migrated.length === 0) {
+    for (let i = 0; i < OLD_COLORS.length && i < COLORS.length; i++) {
+      await db.execute("UPDATE project SET color = $1 WHERE color = $2", [COLORS[i], OLD_COLORS[i]]);
+    }
+    await db.execute("INSERT INTO app_state(key, value) VALUES('palette_v2', '1')");
+  }
+
   return db;
 }
 
 /* ---------- 项目 ---------- */
 
-const COLORS = ["#C85F55", "#627F8C", "#B38A58", "#6E8B6A", "#8A6E9C", "#3F4A5A"];
+const COLORS = ["#FF6B6B", "#4DABF7", "#FFA94D", "#51CF66", "#9775FA", "#F783AC"];
+
+/** 旧（偏暗）调色板 → 新（亮色）调色板，用于一次性迁移 */
+const OLD_COLORS = ["#C85F55", "#627F8C", "#B38A58", "#6E8B6A", "#8A6E9C", "#3F4A5A"];
 
 export function colorAt(i: number): string {
   return COLORS[i % COLORS.length];

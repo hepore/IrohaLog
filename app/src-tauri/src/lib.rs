@@ -20,6 +20,34 @@ fn play_chime() {
     }
 }
 
+/// 一次性设置窗口位置和大小（原子操作），避免先改大小再挪位造成的一帧闪烁
+#[tauri::command]
+fn set_pet_geometry(window: tauri::WebviewWindow, x: f64, y: f64, w: f64, h: f64) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::WindowsAndMessaging::{SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos};
+        let hwnd = window.hwnd().map_err(|e| e.to_string())?;
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                None,
+                x.round() as i32,
+                y.round() as i32,
+                w.round() as i32,
+                h.round() as i32,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (window, x, y, w, h);
+        Ok(())
+    }
+}
+
 /// 打开账本主窗口：已存在就显示并聚焦，否则新建
 fn open_dashboard(app: &tauri::AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
@@ -122,7 +150,7 @@ pub fn run() {
 
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![play_chime])
+        .invoke_handler(tauri::generate_handler![play_chime, set_pet_geometry])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

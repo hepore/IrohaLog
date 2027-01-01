@@ -495,7 +495,7 @@ function gotoDay(key: string) {
 }
 
 .empty.error {
-  color: #c85f55;
+  color: #ff6b6b;
 }
 
 /* 日 */
@@ -574,7 +574,7 @@ function gotoDay(key: string) {
 }
 
 .col-head.today {
-  background: rgba(200, 95, 85, 0.09);
+  background: rgba(255, 107, 107, 0.09);
 }
 
 .ch-top {
@@ -591,7 +591,7 @@ function gotoDay(key: string) {
 
 .col-head.today .ch-top,
 .col-head.today .ch-top b {
-  color: #c85f55;
+  color: #ff6b6b;
 }
 
 .ch-meta {
@@ -627,7 +627,7 @@ function gotoDay(key: string) {
 }
 
 .col.today {
-  background: rgba(200, 95, 85, 0.035);
+  background: rgba(255, 107, 107, 0.035);
 }
 
 .cell {
@@ -712,8 +712,8 @@ function gotoDay(key: string) {
 }
 
 .mcell.today {
-  border-color: #c85f55;
-  box-shadow: inset 0 0 0 1px rgba(200, 95, 85, 0.2);
+  border-color: #ff6b6b;
+  box-shadow: inset 0 0 0 1px rgba(255, 107, 107, 0.2);
 }
 
 .mdate {
